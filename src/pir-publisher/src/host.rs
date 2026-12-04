@@ -61,7 +61,7 @@ fn follow(
     let client = RpcClient::new(
         chain.rpc_url,
         match chain.rpc_cookie {
-            Some(path) => Credentials::read_once(&path)?,
+            Some(path) => Credentials::cached_cookie(&path)?,
             None => Credentials::None,
         },
         "pir-publisher-follower",

@@ -27,7 +27,8 @@ impl Request {
 }
 
 /// A minimal HTTP/1.1 node double: every connection carries one request, answered
-/// with `handler`'s status and JSON body. Returns its URL.
+/// with `handler`'s status and JSON body, or closed unanswered for status 0, as
+/// Zakura refuses a stale cookie. Returns its URL.
 async fn serve(
     handler: impl Fn(Request) -> (u16, serde_json::Value) + Send + Sync + 'static,
 ) -> String {
@@ -69,6 +70,10 @@ async fn serve(
                 }
                 let body = serde_json::from_slice(&body).unwrap();
                 let (status, answer) = handler(Request { headers, body });
+                if status == 0 {
+                    let _ = socket.shutdown().await;
+                    return;
+                }
                 let answer = answer.to_string();
                 let response = format!(
                     "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
@@ -124,26 +129,28 @@ fn basic(cookie: &str) -> String {
 }
 
 /// A rereading client follows a rotated cookie and recovers once a missing one
-/// is replaced; a read-once client reports the node's refusal as a bad cookie.
+/// is replaced. A cached client retries a call the node dropped once the cookie has
+/// rotated, and reports an unchanged cookie that the node refuses with 401 as bad.
 #[tokio::test]
 async fn cookies_are_reread_or_refused_after_rotation() {
     let dir = std::env::temp_dir().join(format!("pir-node-rpc-cookie-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(".cookie");
-    let accepted = Arc::new(Mutex::new(String::new()));
+    // The cookie the node accepts and how it refuses any other: 0 drops the call.
+    let accepted = Arc::new(Mutex::new((String::new(), 0)));
     let url = serve({
         let accepted = accepted.clone();
         move |request| {
-            let expected = basic(&accepted.lock().unwrap());
-            if request.header("authorization") != Some(expected.as_str()) {
-                return (401, json!(null));
+            let (cookie, refusal) = accepted.lock().unwrap().clone();
+            if request.header("authorization") != Some(basic(&cookie).as_str()) {
+                return (refusal, json!(null));
             }
             (200, json!({"result": 7, "error": null}))
         }
     })
     .await;
     let rotate = |cookie: &str| {
-        *accepted.lock().unwrap() = cookie.to_owned();
+        accepted.lock().unwrap().0 = cookie.to_owned();
         std::fs::write(&path, cookie).unwrap();
     };
     let rereading = client(url.clone(), Credentials::CookieFile(path.clone()));
@@ -158,16 +165,18 @@ async fn cookies_are_reread_or_refused_after_rotation() {
     ));
     rotate("user:c");
     assert_eq!(rereading.tip_height().await.unwrap(), 7);
-    let fixed = client(url, Credentials::read_once(&path).unwrap());
-    assert_eq!(fixed.tip_height().await.unwrap(), 7);
+    let cached = client(url, Credentials::cached_cookie(&path).unwrap());
+    assert_eq!(cached.tip_height().await.unwrap(), 7);
     rotate("user:d");
+    assert_eq!(cached.tip_height().await.unwrap(), 7);
+    *accepted.lock().unwrap() = ("user:e".to_owned(), 401);
     assert!(matches!(
-        fixed.tip_height().await,
+        cached.tip_height().await,
         Err(RpcError::InvalidCookie)
     ));
     std::fs::write(&path, "nopassword").unwrap();
     assert!(matches!(
-        Credentials::read_once(&path),
+        Credentials::cached_cookie(&path),
         Err(RpcError::InvalidCookie)
     ));
     std::fs::remove_dir_all(&dir).unwrap();

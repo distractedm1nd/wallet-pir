@@ -2,7 +2,7 @@
   "management_listen": "127.0.0.1:18080",
   "chain": {
     "rpc_url": "http://127.0.0.1:8232",
-    "rpc_cookie": "/run/credentials/pir-publisher.service/chain-cookie",
+    "rpc_cookie": "/root/.cache/zakura/.cookie",
     "poll_ms": 1000
   },
   "enhance": {

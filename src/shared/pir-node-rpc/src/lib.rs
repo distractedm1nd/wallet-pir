@@ -5,10 +5,11 @@
 //! `zakura-server-chain`, which builds its `NodeClient` on this transport, and the
 //! root publisher's chain follower uses it directly.
 use reqwest::StatusCode;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 /// A failed call: transport, credential, framing or JSON-RPC errors only.
@@ -42,7 +43,7 @@ pub struct HttpPolicy {
 
 impl HttpPolicy {
     /// No separate connection deadline, 120 s per call and 64 MiB per response,
-    /// including whole batches: the policy of every read-once-cookie client.
+    /// including whole batches: the policy of every cached-cookie client.
     pub const SHARED: Self = Self {
         connection_timeout: None,
         request_timeout: Duration::from_secs(120),
@@ -58,20 +59,31 @@ pub enum Credentials {
     /// A cookie file reread on every request, since the node rotates it when it
     /// restarts.
     CookieFile(PathBuf),
-    /// Credentials read once, at construction; a refusal is [`RpcError::InvalidCookie`].
-    Fixed { username: String, password: String },
-}
-
-impl Credentials {
-    /// The credentials the cookie file at `path` holds now.
-    pub fn read_once(path: &Path) -> Result<Self, RpcError> {
-        let (username, password) = read_cookie(path)?;
-        Ok(Self::Fixed { username, password })
-    }
+    /// A cookie file read at construction and reread only after a call fails. The
+    /// node rotates its cookie when it restarts and refuses a stale one by closing
+    /// the connection, so a failed call is sent once more when the file holds a
+    /// cookie other than the one it carried. An HTTP 401 is [`RpcError::InvalidCookie`].
+    CachedCookie {
+        path: PathBuf,
+        current: Arc<RwLock<Cookie>>,
+    },
 }
 
 /// The `user` and `password` of a cookie file.
-fn read_cookie(path: &Path) -> Result<(String, String), RpcError> {
+type Cookie = (String, String);
+
+impl Credentials {
+    /// Credentials caching the cookie the file at `path` holds now.
+    pub fn cached_cookie(path: &Path) -> Result<Self, RpcError> {
+        Ok(Self::CachedCookie {
+            path: path.to_owned(),
+            current: Arc::new(RwLock::new(read_cookie(path)?)),
+        })
+    }
+}
+
+/// The cookie the file at `path` holds.
+fn read_cookie(path: &Path) -> Result<Cookie, RpcError> {
     let cookie = std::fs::read_to_string(path)?;
     match cookie.trim().split_once(':') {
         Some((username, password)) if !username.is_empty() && !password.is_empty() => {
@@ -165,26 +177,46 @@ impl RpcClient {
         self.call("getblockhash", json!([height])).await
     }
 
-    /// The request builder for one POST to the node, with its credentials.
-    fn post(&self) -> Result<reqwest::RequestBuilder, RpcError> {
-        let request = self.http.post(&self.url);
+    /// The cookie this client's next request carries, if it authenticates.
+    fn cookie(&self) -> Result<Option<Cookie>, RpcError> {
         Ok(match &self.credentials {
-            Credentials::None => request,
-            Credentials::CookieFile(path) => {
-                let (username, password) = read_cookie(path)?;
-                request.basic_auth(username, Some(password))
-            }
-            Credentials::Fixed { username, password } => {
-                request.basic_auth(username, Some(password))
+            Credentials::None => None,
+            Credentials::CookieFile(path) => Some(read_cookie(path)?),
+            Credentials::CachedCookie { current, .. } => {
+                Some(current.read().expect("cookie lock poisoned").clone())
             }
         })
     }
 
-    /// Sends `request` and reads its body within this client's bound, refusing a
-    /// non-success status.
-    async fn send(&self, request: reqwest::RequestBuilder) -> Result<Vec<u8>, RpcError> {
+    /// POSTs `body` and reads the answer within this client's bound, refusing a
+    /// non-success status. A failed [`Credentials::CachedCookie`] call is retried
+    /// once if the cookie file has changed since it was sent.
+    async fn send(&self, body: &impl Serialize) -> Result<Vec<u8>, RpcError> {
+        let cookie = self.cookie()?;
+        let result = self.send_with(body, cookie.as_ref()).await;
+        if let (Err(_), Credentials::CachedCookie { path, current }, Some(sent)) =
+            (&result, &self.credentials, &cookie)
+            && let Ok(rotated) = read_cookie(path)
+            && rotated != *sent
+        {
+            *current.write().expect("cookie lock poisoned") = rotated.clone();
+            return self.send_with(body, Some(&rotated)).await;
+        }
+        result
+    }
+
+    /// One POST of `body`, authenticated with `cookie`.
+    async fn send_with(
+        &self,
+        body: &impl Serialize,
+        cookie: Option<&Cookie>,
+    ) -> Result<Vec<u8>, RpcError> {
+        let mut request = self.http.post(&self.url).json(body);
+        if let Some((username, password)) = cookie {
+            request = request.basic_auth(username, Some(password));
+        }
         let response = request.send().await?;
-        if matches!(self.credentials, Credentials::Fixed { .. })
+        if matches!(self.credentials, Credentials::CachedCookie { .. })
             && response.status() == StatusCode::UNAUTHORIZED
         {
             return Err(RpcError::InvalidCookie);
@@ -200,7 +232,7 @@ impl RpcClient {
         params: serde_json::Value,
     ) -> Result<T, RpcError> {
         let body = json!({"jsonrpc": "1.0", "id": self.id, "method": method, "params": params});
-        let body = self.send(self.post()?.json(&body)).await?;
+        let body = self.send(&body).await?;
         let response: RpcResponse<T> = serde_json::from_slice(&body).map_err(RpcError::Decode)?;
         if let Some(error) = response.error {
             return Err(RpcError::Rpc(error.code, error.message));
@@ -228,7 +260,7 @@ impl RpcClient {
                 json!({"jsonrpc": "2.0", "id": id, "method": call["method"], "params": call["params"]})
             })
             .collect();
-        let body = self.send(self.post()?.json(&requests)).await?;
+        let body = self.send(&requests).await?;
         let value: serde_json::Value = serde_json::from_slice(&body).map_err(RpcError::Decode)?;
         let entries = match value {
             serde_json::Value::Array(entries) => entries,

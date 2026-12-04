@@ -97,7 +97,10 @@ by the separate Status section. No configuration reload is performed.
 
 The root `chain` section (`rpc_url`, `rpc_cookie` or explicit `no_auth: true`
 for Receiver-only nodes, and `poll_ms`, default
-1000) names the one node every chain-following product reads. Enhance, Status,
+1000) names the one node every chain-following product reads. Point
+`rpc_cookie` at the node's own cookie file, not a systemd credential copy: the
+node writes a new cookie when it restarts, and the publisher rereads the file
+after a refused call to pick it up. Enhance, Status,
 Transparent History and Transparent Filters require it and no longer accept
 their own node endpoint, cookie or polling settings (`zakura_rpc_url`,
 `zakura_cookie`, `poll_seconds`, `rpc_url`, `rpc_cookie`, `cookie`). Transaction
