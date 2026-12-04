@@ -141,6 +141,19 @@ the durable outbox. Active mode requires a state path, RPC URL/cookie, and peer
 status URL. Promote both APM and external checker only after the shadow gate.
 An incident already firing in shadow is queued once on promotion.
 
+Every Mainnet `zakurad` release halts once the tip passes its end-of-support
+height. Each release sets its own height, and recent ones have halted less than
+two weeks after they were published, so plan upgrades by height, not by release
+date. The direct RPC loop also reads that height from `getdeprecationinfo` and
+compares it with the tip. `node_end_of_support_warning` fires with fewer than
+`node_support_warning_blocks` left (default 17,280, about five days of 25 s
+blocks) and `node_end_of_support_critical` with fewer than
+`node_support_critical_blocks` (default 3,456, about one day). Either one means
+the node needs a newer Zakura release. Before upgrading, check that the new
+release's height (its `getdeprecationinfo` once running, or its release notes)
+is later than the current one. A failed call makes the RPC sample fail, so
+`coverage_chain_rpc_*` covers it.
+
 Optional `PIR_APM_RECEIVER_HEALTH_URL` names the shared publisher's Receiver
 health route (`http://127.0.0.1:18380/operator/receiver/health`). When set, APM
 samples it every 30 seconds and adds `receiver_payout_crosscheck_paused` (warning, no

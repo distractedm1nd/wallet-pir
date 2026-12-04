@@ -92,6 +92,10 @@ pub struct Chain {
     pub hash: String,
     pub advanced_at: u64,
     pub error: bool,
+    /// The last height the node's release supports, from `getdeprecationinfo`.
+    /// Only Mainnet reports one, and the node halts once its tip passes it.
+    #[serde(default)]
+    pub last_supported_height: Option<u64>,
 }
 /// The Receiver payout audit as the publisher's health route reports it.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -753,6 +757,10 @@ pub struct Policy {
     pub receiver_refund_missing_hold_seconds: u64,
     /// Refunded swaps due in one day and not found that make a pattern.
     pub receiver_refund_pattern_count: u64,
+    /// Blocks left before the node's release halts that raise a warning and a
+    /// critical alert. The defaults are five days and one day of 25 s blocks.
+    pub node_support_warning_blocks: u64,
+    pub node_support_critical_blocks: u64,
     /// Transparent service-quality and capacity thresholds.
     pub quality: crate::quality::Policy,
 }
@@ -780,6 +788,8 @@ impl Default for Policy {
             receiver_refund_behind_seconds: 10800,
             receiver_refund_missing_hold_seconds: 3600,
             receiver_refund_pattern_count: 3,
+            node_support_warning_blocks: 5 * 3456,
+            node_support_critical_blocks: 3456,
             quality: Default::default(),
         }
     }
@@ -819,6 +829,8 @@ impl Policy {
                 ]
                 .iter()
                 .all(|v| *v > 0)
+                && p.node_support_critical_blocks > 0
+                && p.node_support_warning_blocks > p.node_support_critical_blocks
                 && p.quality.valid(),
             "invalid alert policy"
         );
@@ -1231,6 +1243,28 @@ pub fn conditions(d: &DashboardData, now: u64, p: &Policy) -> Vec<Condition> {
         0,
         chain.sampled_at,
     );
+    let last_supported = chain.last_supported_height.filter(|_| chain_ok);
+    for (severity, blocks) in [
+        ("warning", p.node_support_warning_blocks),
+        ("critical", p.node_support_critical_blocks),
+    ] {
+        let left = last_supported.map(|last| last as i64 - chain.height as i64);
+        add(
+            format!("node_end_of_support_{severity}"),
+            "zakurad".into(),
+            severity,
+            left.map(|left| left < blocks as i64),
+            match (left, last_supported) {
+                (Some(left), Some(last)) => {
+                    format!("{left} blocks left; the node halts after height {last}")
+                }
+                _ => "unavailable".into(),
+            },
+            format!("fewer than {blocks} blocks before the node's release halts"),
+            0,
+            chain.sampled_at,
+        );
+    }
     let receiver = &d.monitoring.receiver;
     let mut retired = Vec::new();
     if receiver.sampled_at > 0 {
@@ -1737,12 +1771,15 @@ async fn chain_loop(d: SharedDashboard, url: String, cookie: PathBuf) {
                 anyhow::ensure!(reference["error"].is_null(),"oracle RPC error");
                 Some(reference["result"].as_str()==Some(hash.as_str()))
             } else {None};
-            Ok::<_,anyhow::Error>((value["result"]["blocks"].as_u64().context("missing height")?,value["result"]["bestblockhash"].as_str().context("missing hash")?.to_string(),oracle_height,oracle_hash,oracle_valid))
+            let support:serde_json::Value=client.post(&url).basic_auth(user,Some(password)).json(&serde_json::json!({"jsonrpc":"1.0","id":"apm-support","method":"getdeprecationinfo","params":[]})).send().await?.error_for_status()?.json().await?;
+            anyhow::ensure!(support["error"].is_null(),"deprecation RPC error");
+            let last_supported_height=support["result"]["end_of_service"]["block_height"].as_u64();
+            Ok::<_,anyhow::Error>((value["result"]["blocks"].as_u64().context("missing height")?,value["result"]["bestblockhash"].as_str().context("missing hash")?.to_string(),oracle_height,oracle_hash,oracle_valid,last_supported_height))
         }.await;
         let mut v = d.write().await;
         let c = &mut v.monitoring.chain;
         match result {
-            Ok((height, hash, oracle_height, oracle_hash, oracle_valid)) => {
+            Ok((height, hash, oracle_height, oracle_hash, oracle_valid, last_supported_height)) => {
                 let now = incidents::unix_time();
                 if c.hash != hash {
                     c.advanced_at = now;
@@ -1750,6 +1787,7 @@ async fn chain_loop(d: SharedDashboard, url: String, cookie: PathBuf) {
                 c.oracle_anchor_height = oracle_height;
                 c.oracle_anchor_hash = oracle_hash;
                 c.oracle_valid = oracle_valid;
+                c.last_supported_height = last_supported_height;
                 c.height = height;
                 c.hash = hash;
                 c.sampled_at = now;
@@ -2192,6 +2230,36 @@ mod tests {
             .into_iter()
             .find(|c| c.key == key)
             .unwrap()
+    }
+    /// The node release's halt height raises a warning, then a critical alert, as
+    /// the tip nears it, and is unknown while the RPC sample is stale or the node
+    /// reports no halt height.
+    #[test]
+    fn node_end_of_support_warns_before_the_release_halts() {
+        let now = 10_000;
+        let p = Policy::default();
+        let mut d = view(now);
+        let last = 1_000_000 + p.node_support_warning_blocks;
+        d.monitoring.chain = Chain {
+            sampled_at: now,
+            height: 1_000_000,
+            last_supported_height: Some(last),
+            ..Default::default()
+        };
+        let firing = |d: &DashboardData, severity: &str| {
+            check(d, now, &format!("node_end_of_support_{severity}")).firing
+        };
+        assert_eq!(firing(&d, "warning"), Some(false));
+        d.monitoring.chain.height += 1;
+        assert_eq!(firing(&d, "warning"), Some(true));
+        assert_eq!(firing(&d, "critical"), Some(false));
+        d.monitoring.chain.height = last - p.node_support_critical_blocks + 1;
+        assert_eq!(firing(&d, "critical"), Some(true));
+        d.monitoring.chain.error = true;
+        assert_eq!(firing(&d, "critical"), None);
+        d.monitoring.chain.error = false;
+        d.monitoring.chain.last_supported_height = None;
+        assert_eq!(firing(&d, "critical"), None);
     }
     #[test]
     fn receiver_audit_staleness_and_health_follow_the_health_route() {
