@@ -3,8 +3,9 @@
 //! Two configurations keep the services' existing behaviour: [`NodeClient::new`]
 //! (the receiver indexer's) rereads a cookie file on every request, since the node
 //! rotates it when it restarts, and bounds every response; and
-//! [`NodeClient::from_cookie_file`] (Enhance's and Status's) reads the cookie once
-//! and reports a refused credential as [`NodeError::InvalidCookie`]. Transport,
+//! [`NodeClient::from_cookie_file`] (Enhance's, Status's and Transparent's) caches
+//! the cookie and rereads it only after a call fails (see
+//! [`Credentials::CachedCookie`]). Transport,
 //! authentication and framing live in `pir-node-rpc`; this facade adds chain
 //! interpretation and maps transport errors onto [`NodeError`].
 use pir_node_rpc::{Credentials, HttpPolicy, RpcClient, RpcError};
@@ -70,14 +71,15 @@ impl NodeClient {
         )
     }
 
-    /// A client for the node at `rpc_url` with the credentials the cookie file at
-    /// `cookie_path` holds now. A refused credential is [`NodeError::InvalidCookie`].
-    /// Singles and whole batches are limited to 64 MiB per response.
+    /// A client for the node at `rpc_url` that caches the cookie the file at
+    /// `cookie_path` holds now and follows the node's rotations as
+    /// [`Credentials::CachedCookie`] describes. Singles and whole batches are
+    /// limited to 64 MiB per response.
     pub fn from_cookie_file(
         rpc_url: impl Into<String>,
         cookie_path: impl AsRef<Path>,
     ) -> Result<Self, NodeError> {
-        let credentials = Credentials::read_once(cookie_path.as_ref())?;
+        let credentials = Credentials::cached_cookie(cookie_path.as_ref())?;
         Self::configured(
             rpc_url.into(),
             credentials,
@@ -272,8 +274,9 @@ pub(crate) mod tests {
         serve(Router::new().route("/", post(handler)).with_state(accepted)).await
     }
 
-    /// Each request reads the cookie file, so a client follows a rotated cookie and
-    /// recovers once a missing one is replaced.
+    /// Both clients follow a rotated cookie: the receiver's rereads the file on every
+    /// request and recovers once a missing one is replaced, and the cached one rereads
+    /// it after a refused call.
     #[tokio::test]
     async fn a_rotated_cookie_is_reread() {
         let dir = std::env::temp_dir().join(format!("cookie-{}", std::process::id()));
@@ -294,15 +297,11 @@ pub(crate) mod tests {
         assert!(matches!(rpc.tip_height().await, Err(NodeError::Cookie(_))));
         rotate("user:c");
         assert_eq!(rpc.tip_height().await.unwrap(), 7);
-        // A client that read its cookie once reports the node's refusal as a bad
-        // cookie once the node rotates it.
-        let fixed = NodeClient::from_cookie_file(rpc.url(), &path).unwrap();
-        assert_eq!(fixed.tip_height().await.unwrap(), 7);
+        // A cached-cookie client retries a refused call with the rotated cookie.
+        let cached = NodeClient::from_cookie_file(rpc.url(), &path).unwrap();
+        assert_eq!(cached.tip_height().await.unwrap(), 7);
         rotate("user:d");
-        assert!(matches!(
-            fixed.tip_height().await,
-            Err(NodeError::InvalidCookie)
-        ));
+        assert_eq!(cached.tip_height().await.unwrap(), 7);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
