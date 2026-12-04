@@ -141,17 +141,15 @@ the durable outbox. Active mode requires a state path, RPC URL/cookie, and peer
 status URL. Promote both APM and external checker only after the shadow gate.
 An incident already firing in shadow is queued once on promotion.
 
-Optional `PIR_APM_NODE_METRICS_URL` names the coordinator node's Prometheus
-endpoint (`http://127.0.0.1:9999/metrics`, the `[metrics]` address in
-`tools/deploy/coordinator/zakura.toml`). Every Mainnet `zakurad` release halts
-once the tip passes its end-of-support height, which comes 2 to 6 weeks after the
-release. When the URL is set, APM reads `end_of_support_last_supported_height`
-every 15 seconds and compares it with the tip from the RPC loop.
+Every Mainnet `zakurad` release halts once the tip passes its end-of-support
+height, which comes 2 to 6 weeks after the release. The direct RPC loop also
+reads that height from `getdeprecationinfo` and compares it with the tip.
 `node_end_of_support_warning` fires with fewer than `node_support_warning_blocks`
 left (default 17,280, about five days of 25 s blocks) and
 `node_end_of_support_critical` with fewer than `node_support_critical_blocks`
 (default 3,456, about one day). Either one means the node needs the latest Zakura
-release. A failed read or a missing metric raises `coverage_node_metrics_*`.
+release. A failed call makes the RPC sample fail, so `coverage_chain_rpc_*`
+covers it.
 
 Optional `PIR_APM_RECEIVER_HEALTH_URL` names the shared publisher's Receiver
 health route (`http://127.0.0.1:18380/operator/receiver/health`). When set, APM
