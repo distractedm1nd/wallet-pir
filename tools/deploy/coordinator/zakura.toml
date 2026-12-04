@@ -16,3 +16,7 @@ storage_mode = "archive"
 
 [health]
 listen_addr = "127.0.0.1:8081"
+
+# APM reads the release's end-of-support height here (PIR_APM_NODE_METRICS_URL).
+[metrics]
+endpoint_addr = "127.0.0.1:9999"

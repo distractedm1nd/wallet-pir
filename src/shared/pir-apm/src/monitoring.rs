@@ -26,6 +26,8 @@ pub struct View {
     pub deployment: Option<pir_apm::deployment::Deployment>,
     pub delivery: DeliveryHealth,
     pub chain: Chain,
+    #[serde(default)]
+    pub support: Support,
     pub peer: Peer,
     pub publication: Publication,
     pub receiver: ReceiverAudit,
@@ -92,6 +94,17 @@ pub struct Chain {
     pub hash: String,
     pub advanced_at: u64,
     pub error: bool,
+}
+/// The node release's end of support, read from the node's Prometheus metrics.
+/// A Mainnet release halts once the tip passes `last_height`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Support {
+    /// `PIR_APM_NODE_METRICS_URL` is set, so a missing sample is a coverage gap.
+    pub configured: bool,
+    /// When the metrics were last read.
+    pub sampled_at: u64,
+    /// `end_of_support_last_supported_height` in that read, if exported.
+    pub last_height: Option<u64>,
 }
 /// The Receiver payout audit as the publisher's health route reports it.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -704,6 +717,9 @@ pub fn start(dashboard: SharedDashboard, config: Config) -> Result<()> {
     ) {
         tokio::spawn(chain_loop(dashboard.clone(), url, PathBuf::from(cookie)));
     }
+    if let Ok(url) = std::env::var("PIR_APM_NODE_METRICS_URL") {
+        tokio::spawn(support_loop(dashboard.clone(), url));
+    }
     if let Ok(url) = std::env::var("PIR_APM_RECEIVER_HEALTH_URL") {
         tokio::spawn(receiver_loop(dashboard.clone(), url));
         // The key the publisher's audit reads NEAR with.
@@ -753,6 +769,10 @@ pub struct Policy {
     pub receiver_refund_missing_hold_seconds: u64,
     /// Refunded swaps due in one day and not found that make a pattern.
     pub receiver_refund_pattern_count: u64,
+    /// Blocks left before the node's release halts that raise a warning and a
+    /// critical alert. The defaults are five days and one day of 25 s blocks.
+    pub node_support_warning_blocks: u64,
+    pub node_support_critical_blocks: u64,
     /// Transparent service-quality and capacity thresholds.
     pub quality: crate::quality::Policy,
 }
@@ -780,6 +800,8 @@ impl Default for Policy {
             receiver_refund_behind_seconds: 10800,
             receiver_refund_missing_hold_seconds: 3600,
             receiver_refund_pattern_count: 3,
+            node_support_warning_blocks: 5 * 3456,
+            node_support_critical_blocks: 3456,
             quality: Default::default(),
         }
     }
@@ -819,6 +841,8 @@ impl Policy {
                 ]
                 .iter()
                 .all(|v| *v > 0)
+                && p.node_support_critical_blocks > 0
+                && p.node_support_warning_blocks > p.node_support_critical_blocks
                 && p.quality.valid(),
             "invalid alert policy"
         );
@@ -1231,6 +1255,36 @@ pub fn conditions(d: &DashboardData, now: u64, p: &Policy) -> Vec<Condition> {
         0,
         chain.sampled_at,
     );
+    let support = &d.monitoring.support;
+    if support.configured {
+        let last_height = support
+            .last_height
+            .filter(|_| fresh(support.sampled_at, now));
+        sources.insert("node_metrics".into(), last_height.is_some());
+        let left = last_height
+            .filter(|_| chain_ok)
+            .map(|last| last as i64 - chain.height as i64);
+        for (severity, blocks) in [
+            ("warning", p.node_support_warning_blocks),
+            ("critical", p.node_support_critical_blocks),
+        ] {
+            add(
+                format!("node_end_of_support_{severity}"),
+                "zakurad".into(),
+                severity,
+                left.map(|left| left < blocks as i64),
+                match (left, last_height) {
+                    (Some(left), Some(last)) => {
+                        format!("{left} blocks left; the node halts after height {last}")
+                    }
+                    _ => "unavailable".into(),
+                },
+                format!("fewer than {blocks} blocks before the node's release halts"),
+                0,
+                support.sampled_at.min(chain.sampled_at),
+            );
+        }
+    }
     let receiver = &d.monitoring.receiver;
     let mut retired = Vec::new();
     if receiver.sampled_at > 0 {
@@ -1761,6 +1815,41 @@ async fn chain_loop(d: SharedDashboard, url: String, cookie: PathBuf) {
         tokio::time::sleep(Duration::from_secs(15)).await;
     }
 }
+/// Reads the node's end-of-support height from its metrics at `url` every 15 s.
+async fn support_loop(d: SharedDashboard, url: String) {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(4))
+        .build()
+        .expect("metrics client");
+    d.write().await.monitoring.support.configured = true;
+    loop {
+        let result = async {
+            client
+                .get(&url)
+                .send()
+                .await?
+                .error_for_status()?
+                .text()
+                .await
+        }
+        .await;
+        if let Ok(text) = result {
+            const METRIC: &str = "end_of_support_last_supported_height";
+            let last_height = text
+                .lines()
+                .filter(|line| line.starts_with(METRIC))
+                .filter_map(|line| crate::metrics::parse_line(line).ok())
+                .find(|sample| sample.name == METRIC)
+                .map(|sample| sample.value)
+                .filter(|v| v.is_finite() && *v >= 0. && v.fract() == 0.)
+                .map(|v| v as u64);
+            let support = &mut d.write().await.monitoring.support;
+            support.sampled_at = incidents::unix_time();
+            support.last_height = last_height;
+        }
+        tokio::time::sleep(Duration::from_secs(15)).await;
+    }
+}
 async fn peer_loop(d: SharedDashboard, url: String) {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(4))
@@ -2192,6 +2281,59 @@ mod tests {
             .into_iter()
             .find(|c| c.key == key)
             .unwrap()
+    }
+    /// The node release's halt height raises a warning, then a critical alert, as
+    /// the tip nears it, and a configured node without the metric is a coverage gap.
+    #[test]
+    fn node_end_of_support_warns_before_the_release_halts() {
+        let now = 10_000;
+        let p = Policy::default();
+        let mut d = view(now);
+        assert!(
+            conditions(&d, now, &p)
+                .iter()
+                .all(|c| c.resource != "zakurad"),
+            "an unset metrics URL adds no end-of-support conditions"
+        );
+        let last = 1_000_000 + p.node_support_warning_blocks;
+        d.monitoring.chain = Chain {
+            sampled_at: now,
+            height: 1_000_000,
+            ..Default::default()
+        };
+        d.monitoring.support = Support {
+            configured: true,
+            sampled_at: now,
+            last_height: Some(last),
+        };
+        assert_eq!(
+            check(&d, now, "node_end_of_support_warning").firing,
+            Some(false)
+        );
+        d.monitoring.chain.height += 1;
+        assert_eq!(
+            check(&d, now, "node_end_of_support_warning").firing,
+            Some(true)
+        );
+        assert_eq!(
+            check(&d, now, "node_end_of_support_critical").firing,
+            Some(false)
+        );
+        d.monitoring.chain.height = last - p.node_support_critical_blocks + 1;
+        assert_eq!(
+            check(&d, now, "node_end_of_support_critical").firing,
+            Some(true)
+        );
+        assert_eq!(
+            check(&d, now, "coverage_node_metrics_warning").firing,
+            Some(false)
+        );
+        d.monitoring.support.last_height = None;
+        assert_eq!(check(&d, now, "node_end_of_support_critical").firing, None);
+        assert_eq!(
+            check(&d, now, "coverage_node_metrics_warning").firing,
+            Some(true)
+        );
     }
     #[test]
     fn receiver_audit_staleness_and_health_follow_the_health_route() {
