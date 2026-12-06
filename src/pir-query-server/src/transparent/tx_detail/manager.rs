@@ -182,10 +182,10 @@ impl DisplaySync {
             return Err(error);
         }
         reconciled?;
-        if !current.eligible() {
-            return Err("display source is withdrawn or noncanonical".into());
-        }
-        Ok(current)
+        // The revisions this pointer covers are already fenced. A reorg's
+        // replacement follows within seconds, and those revisions stay refused
+        // until a pass succeeds, so this retries after a second.
+        ineligible_pointer(current)
     }
     /// Reclaim obsolete downloads even when the next publication cannot be fetched.
     async fn collect(&self) -> Result<(), Error> {
@@ -507,13 +507,26 @@ impl Consumer for DisplaySync {
     fn terminal(&self, error: &Error) -> bool {
         crate::transparent::source::is_incompatible(error)
     }
-    /// A pass that a newer publication outran, or that found the publisher
-    /// restarting, retries after a second instead of backing off.
+    /// A pass that a newer publication outran, that found the publisher
+    /// restarting, or that saw a withdrawn or noncanonical pointer after
+    /// fencing the revisions it covers, retries after a second instead of
+    /// backing off. A fenced revision stays refused until a pass succeeds.
     fn transient(&self, error: &Error) -> bool {
         is_superseded(error)
             || error
                 .downcast_ref::<pir_sync_manager::DiscoveryError>()
                 .is_some_and(pir_sync_manager::DiscoveryError::unavailable)
+    }
+}
+
+/// `current` when it may be served, or a superseded error when a reorg has
+/// withdrawn it or shown it noncanonical. Callers fence first; see
+/// [`reconcile_serving`].
+fn ineligible_pointer(current: Current) -> Result<Current, Error> {
+    if current.eligible() {
+        Ok(current)
+    } else {
+        Err(superseded("display source is withdrawn or noncanonical"))
     }
 }
 

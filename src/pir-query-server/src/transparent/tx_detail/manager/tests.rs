@@ -188,8 +188,9 @@ async fn failed_sync_collects_old_downloads_but_preserves_restart_inputs() {
     }
 }
 
-/// A pass that a newer publication outran, or that found the publisher down,
-/// retries after a second; any other failure keeps the backoff.
+/// A pass that a newer publication outran, that found the publisher down, or
+/// that saw a withdrawn or noncanonical pointer, retries after a second; any
+/// other failure keeps the backoff.
 #[tokio::test]
 async fn outrun_passes_retry_quickly_and_other_failures_back_off() {
     use pir_pipeline::consumer::polling::SyncTask;
@@ -226,6 +227,20 @@ async fn outrun_passes_retry_quickly_and_other_failures_back_off() {
     };
     let outrun = sync.context().validate(&current(2), &loaded).unwrap_err();
     assert!(sync.transient(&outrun));
+    // A reorg fences the revisions the pointer covers, then returns this.
+    // The failure backoff would leave them refused after the replacement is up.
+    let mut withdrawn = current(4);
+    withdrawn.eligibility = Eligibility::Withdrawn;
+    withdrawn.invalidated_from = Some(withdrawn.anchor_height);
+    let fenced = super::ineligible_pointer(withdrawn).unwrap_err();
+    assert!(
+        sync.transient(&fenced),
+        "a withdrawn pointer must retry within a second"
+    );
+    let mut noncanonical = current(4);
+    noncanonical.eligibility = Eligibility::Noncanonical;
+    assert!(sync.transient(&super::ineligible_pointer(noncanonical).unwrap_err()));
+    assert!(super::ineligible_pointer(current(4)).is_ok());
     for (status, quick) in [(404, true), (503, true), (500, false)] {
         let refused: Error = Box::new(pir_sync_manager::Refused(
             reqwest::StatusCode::from_u16(status).unwrap(),
