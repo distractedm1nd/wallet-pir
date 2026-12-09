@@ -33,9 +33,39 @@ use transparent_shard::txid_v1::TransparentDisplayRecord;
 use transparent_shard::txid_v2x::{DisplayInput, TransparentDisplayRecordV2x};
 use zakura_server_chain::transparent::Fee;
 pub use zakura_server_chain::transparent::{
-    read_transaction, BoxError, ExtractError, FetchedBlock, Output, PreviousOutputs,
-    TransparentTransaction,
+    read_transaction, BoxError, ExtractError, FetchedBlock, Output, PqInput, PqOutput,
+    PreviousOutputs, TransparentTransaction,
 };
+
+/// 35-byte `OP_RETURN`-prefixed PQ input payload (`0x6a || format || scheme || commitment`).
+///
+/// The leading `0x6a` (`OP_RETURN`) marks the input script as non-indexable for
+/// `ScriptBytes::is_filter_element()`, so Tier 1 display-journal validation does
+/// not expect a legacy `SpendEvent` for PQ spends, `Address::from_script` still
+/// classifies PQ inputs as `AddressKind::Other`, distinct PQ receivers still set
+/// `multiple_source_scripts` accurately without aliasing any spendable legacy
+/// script, and the payload matches Tier 2's canonical `LookupKey::Pq` table key.
+/// `TransparentDisplayRecordV2x::encode` does not apply the v1 42-byte output
+/// size bound to `DisplayInput.script`.
+fn pq_display_input_payload(output: &PqOutput) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(35);
+    payload.push(0x6a);
+    payload.push(output.format);
+    payload.push(output.scheme);
+    payload.extend_from_slice(&output.commitment);
+    payload
+}
+
+/// 33-byte PQ output payload (`scheme || commitment`) used in display records so
+/// `Address::from_script` classifies PQ slots as `AddressKind::Other` and the
+/// v1 display codec's canonical minimum size matches the 42-byte `PqTxOut` wire
+/// encoding (`8 + 1 + 33`).
+fn pq_display_output_payload(output: &PqOutput) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(33);
+    payload.push(output.scheme);
+    payload.extend_from_slice(&output.commitment);
+    payload
+}
 
 /// One event, paired with the exact raw script it is indexed under.
 ///
@@ -108,14 +138,17 @@ pub fn index(
             .validate(coinbase)
             .map_err(|e| ExtractError::Metadata(e.to_string()))?;
 
-        // A coinbase transaction always has its coinbase input; any other input
-        // spends an earlier output and is listed.
-        let has_transparent_parts =
-            coinbase || !transaction.inputs.is_empty() || !transaction.outputs.is_empty();
+        // A coinbase transaction always has its coinbase input (or v7 Bundle Type 1);
+        // any other legacy or PQ input spends an earlier output and is listed.
+        let has_transparent_parts = coinbase
+            || !transaction.inputs.is_empty()
+            || !transaction.outputs.is_empty()
+            || !transaction.pq_inputs.is_empty()
+            || !transaction.pq_outputs.is_empty();
         if display && has_transparent_parts {
-            // Transaction input order, which the published source is chosen
-            // in; the coinbase input spends nothing. No extra lookup: these
-            // are the previous outputs the fee was computed from.
+            // Legacy inputs in wire order followed by PQ inputs in wire order; the
+            // coinbase spends nothing. No extra lookup: these are the previous
+            // outputs resolved during extraction.
             let inputs = transaction
                 .inputs
                 .iter()
@@ -125,20 +158,31 @@ pub fn index(
                     value: input.spent.value,
                     script: input.spent.script.clone(),
                 })
+                .chain(transaction.pq_inputs.iter().map(|input| DisplayInput {
+                    prevout_txid: Txid(input.prevout_txid),
+                    prevout_index: input.prevout_index,
+                    value: input.spent.value,
+                    script: pq_display_input_payload(&input.spent),
+                }))
+                .collect();
+            let outputs = transaction
+                .outputs
+                .iter()
+                .map(|o| DisplayOutput {
+                    value: o.value,
+                    script: o.script.clone(),
+                })
+                .chain(transaction.pq_outputs.iter().map(|o| DisplayOutput {
+                    value: o.value,
+                    script: pq_display_output_payload(o),
+                }))
                 .collect();
             let record = TransparentDisplayRecordV2x {
                 record: TransparentDisplayRecord {
                     txid,
                     coinbase,
                     metadata,
-                    outputs: transaction
-                        .outputs
-                        .iter()
-                        .map(|o| DisplayOutput {
-                            value: o.value,
-                            script: o.script.clone(),
-                        })
-                        .collect(),
+                    outputs,
                 },
                 inputs,
             };
@@ -786,5 +830,197 @@ mod tests {
             extract_events(&block_of(&transactions), &mut previous, 1),
             Err(ExtractError::MissingPreviousOutput(_))
         ));
+    }
+
+    #[test]
+    fn nu8_v7_coinbase_pq_spends_and_nsm_burn_pass_event_and_display_extraction() {
+        use transparent_shard::txid::{Address, AddressKind};
+
+        let pq_a = [0xaa; 32];
+        let pq_b = [0xbb; 32];
+        let cb = chain::v7_coinbase(100, &[(50_000, &p2pkh(1))], &[(40_000, pq_a)]);
+        // Legacy -> PQ migration with explicit v7 fee (1_000).
+        let migrate = chain::V7Tx {
+            inputs: vec![chain::spend(&cb, 0)],
+            pq_outputs: vec![(49_000, pq_b)],
+            fee: 1_000,
+            ..Default::default()
+        }
+        .build();
+        // PQ -> legacy spend (no legacy inputs, no shielded components): must NOT fail
+        // DisplayEntry::validate() with "unfunded transaction".
+        let pq_to_legacy = chain::V7Tx {
+            pq_inputs: vec![chain::pq_spend(&cb, 1)],
+            outputs: vec![(39_000, p2pkh(2))],
+            fee: 1_000,
+            ..Default::default()
+        }
+        .build();
+        // Mixed legacy + PQ spend: legacy source chosen, multiple_source_scripts set.
+        let mixed = chain::V7Tx {
+            inputs: vec![chain::spend(&pq_to_legacy, 0)],
+            pq_inputs: vec![chain::pq_spend(&migrate, 0)],
+            outputs: vec![(87_000, p2pkh(3))],
+            fee: 1_000,
+            ..Default::default()
+        }
+        .build();
+        // Shielded + ZIP 233 NSM burn (500) with explicit v7 fee (1_000).
+        let shielded_nsm = chain::V7Tx {
+            inputs: vec![chain::spend(&mixed, 0)],
+            outputs: vec![(50_000, p2pkh(4))],
+            ironwood: Some(-35_500),
+            fee: 1_000,
+            nsm_burn: 500,
+            ..Default::default()
+        }
+        .build();
+
+        let block = block_of(&[cb, migrate, pq_to_legacy, mixed, shielded_nsm]);
+        let mut previous = MapPreviousOutputs::default();
+        let extracted = extract_block(&block, &mut previous, 100).unwrap();
+        assert_eq!(
+            previous.lookups, 0,
+            "all same-block legacy and PQ spends resolve locally"
+        );
+
+        // Five display records: coinbase, migration, pq_to_legacy, mixed, shielded_nsm.
+        assert_eq!(extracted.display.len(), 5);
+
+        let cb_entry = extracted.display[0].display_record().unwrap().entry;
+        assert!(cb_entry.coinbase);
+        assert_eq!(cb_entry.output_count, 2);
+        assert_eq!(
+            cb_entry.outputs[0].unwrap().address,
+            Address::from_script(&p2pkh(1))
+        );
+        assert_eq!(
+            cb_entry.outputs[1].unwrap().address.kind,
+            AddressKind::Other
+        );
+
+        let mig_entry = extracted.display[1].display_record().unwrap().entry;
+        assert_eq!(mig_entry.fee, 1_000);
+        assert_eq!(mig_entry.source, Address::from_script(&p2pkh(1)));
+        assert_eq!(
+            mig_entry.outputs[0].unwrap().address.kind,
+            AddressKind::Other
+        );
+
+        let pq_entry = extracted.display[2].display_record().unwrap().entry;
+        assert_eq!(pq_entry.fee, 1_000);
+        assert_eq!(pq_entry.input_count, 1);
+        assert_eq!(pq_entry.source.kind, AddressKind::Other);
+        assert_eq!(
+            pq_entry.outputs[0].unwrap().address,
+            Address::from_script(&p2pkh(2))
+        );
+
+        let mix_entry = extracted.display[3].display_record().unwrap().entry;
+        assert_eq!(mix_entry.fee, 1_000);
+        assert_eq!(mix_entry.input_count, 2);
+        assert_eq!(mix_entry.source, Address::from_script(&p2pkh(2)));
+        assert!(mix_entry.multiple_source_scripts);
+
+        let nsm_entry = extracted.display[4].display_record().unwrap().entry;
+        assert_eq!(nsm_entry.fee, 1_000, "NSM burn must not be counted as fee");
+        assert!(nsm_entry.shielded_components);
+
+        // Route the extracted block with PQ outputs, PQ-only spends, and mixed
+        // legacy+PQ spends through the real display journal write and read paths
+        // so display/spend cross-validation is verified end-to-end.
+        let journal = tempfile::tempdir().unwrap();
+        let mut store = super::super::events::EventStore::open(
+            journal.path(),
+            transparent_filter::MAINNET_GENESIS_DISPLAY,
+            100,
+        )
+        .unwrap();
+        let block_hash = transparent_filter::BlockHash::from_internal_bytes([0x42; 32]);
+        store
+            .append_block_with_display(100, block_hash, &extracted.events, &extracted.display)
+            .unwrap();
+        store.commit().unwrap();
+        assert_eq!(
+            super::super::display_journal::read_sources(journal.path(), block_hash).unwrap(),
+            extracted.display
+        );
+        let expected_entries: Vec<_> = extracted
+            .display
+            .iter()
+            .map(|source| source.display_record().unwrap())
+            .collect();
+        assert_eq!(store.display_at(100).unwrap(), expected_entries);
+
+        // Distinct PQ inputs set `multiple_source_scripts`; identical PQ inputs do not.
+        let pq_cb = chain::v7_coinbase(102, &[], &[(10_000, pq_a), (10_000, pq_a), (10_000, pq_b)]);
+        let same_pq = chain::V7Tx {
+            pq_inputs: vec![chain::pq_spend(&pq_cb, 0), chain::pq_spend(&pq_cb, 1)],
+            outputs: vec![(19_000, p2pkh(5))],
+            fee: 1_000,
+            ..Default::default()
+        }
+        .build();
+        let distinct_pq = chain::V7Tx {
+            pq_inputs: vec![chain::pq_spend(&pq_cb, 2)],
+            outputs: vec![(9_000, p2pkh(6))],
+            fee: 1_000,
+            ..Default::default()
+        }
+        .build();
+        let multi_pq_cb = chain::v7_coinbase(103, &[], &[(10_000, pq_a), (10_000, pq_b)]);
+        let diff_pq = chain::V7Tx {
+            pq_inputs: vec![
+                chain::pq_spend(&multi_pq_cb, 0),
+                chain::pq_spend(&multi_pq_cb, 1),
+            ],
+            outputs: vec![(19_000, p2pkh(7))],
+            fee: 1_000,
+            ..Default::default()
+        }
+        .build();
+        let same_extracted = extract_block(
+            &block_of(&[pq_cb, same_pq, distinct_pq]),
+            &mut previous,
+            102,
+        )
+        .unwrap();
+        assert!(
+            !same_extracted.display[1]
+                .display_record()
+                .unwrap()
+                .entry
+                .multiple_source_scripts
+        );
+        let diff_extracted =
+            extract_block(&block_of(&[multi_pq_cb, diff_pq]), &mut previous, 103).unwrap();
+        assert!(
+            diff_extracted.display[1]
+                .display_record()
+                .unwrap()
+                .entry
+                .multiple_source_scripts
+        );
+
+        // History/event extraction also succeeds for transparent-only ZIP 233 NSM burns
+        // with the exact Bundle Type 5 fee (display-v2x still needs wallet-libraries'
+        // txid_v2x check relaxed from `outputs + fee == inputs` to `<= inputs`).
+        let nsm_cb = chain::v7_coinbase(101, &[(50_000, &p2pkh(1))], &[]);
+        let transparent_nsm = chain::V7Tx {
+            inputs: vec![chain::spend(&nsm_cb, 0)],
+            outputs: vec![(48_500, p2pkh(2))],
+            fee: 1_000,
+            nsm_burn: 500,
+            ..Default::default()
+        }
+        .build();
+        let nsm_block = block_of(&[nsm_cb, transparent_nsm]);
+        let events = extract_events(&nsm_block, &mut previous, 101).unwrap();
+        let spend_meta = events
+            .iter()
+            .find_map(|(_, e)| matches!(e, TransparentEvent::Spend(_)).then(|| e.metadata()))
+            .flatten()
+            .unwrap();
+        assert_eq!(spend_meta.fee, FeeState::Exact(1_000));
     }
 }
