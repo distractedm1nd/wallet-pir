@@ -42,6 +42,14 @@ impl PreviousOutputs for Known {
     fn previous_output(&mut self, txid: [u8; 32], index: u32) -> Result<Option<Output>, BoxError> {
         Ok(self.0.get(&(txid, index)).cloned())
     }
+
+    fn previous_pq_output(
+        &mut self,
+        _: [u8; 32],
+        _: u32,
+    ) -> Result<Option<zakura_server_chain::transparent::PqOutput>, BoxError> {
+        Ok(None)
+    }
 }
 
 #[tokio::test]
@@ -297,6 +305,20 @@ impl PreviousOutputs for AnyOutput {
         Ok(Some(Output {
             value: 2_100_000_000_000_000,
             script: vec![0x51],
+        }))
+    }
+
+    fn previous_pq_output(
+        &mut self,
+        _: [u8; 32],
+        index: u32,
+    ) -> Result<Option<zakura_server_chain::transparent::PqOutput>, BoxError> {
+        Ok(Some(zakura_server_chain::transparent::PqOutput {
+            value: 2_100_000_000_000_000,
+            format: 0,
+            scheme: 1,
+            commitment: [0; 32],
+            outpoint_index: index,
         }))
     }
 }

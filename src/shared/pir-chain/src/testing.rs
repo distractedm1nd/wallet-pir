@@ -3,9 +3,10 @@
 //!
 //! Transactions keep a public mainnet Ironwood transaction's two Actions and replace
 //! its value balance and transparent parts. Values are hand-set, so expected fees are
-//! independent of the code under test. Block envelopes have zero roots and invalid
-//! proof-of-work: the reads under test trust consensus to the node, so they neither
-//! check nor need them. Proofs and signatures are not valid either.
+//! independent of the code under test. Block envelopes seal their transaction
+//! Merkle roots and carry invalid proof-of-work: the reads under test trust
+//! consensus to the node, so they neither check nor need them. Proofs and
+//! signatures are not valid either.
 use zakura_chain::amount::Amount;
 use zakura_chain::block::{Block, Height};
 use zakura_chain::serialization::{ZcashDeserialize, ZcashSerialize};
@@ -173,6 +174,154 @@ pub fn coinbase(height: u32, outputs: &[(i64, &[u8])]) -> Tx {
     })
 }
 
+/// A post-quantum transparent input of a synthetic v7 transaction.
+#[derive(Clone, Debug)]
+pub struct PqSpend(zakura_chain::transparent::PqInput);
+
+/// Spends the PQ output at `shared_index` (`legacy_output_count + j`) of `previous`.
+pub fn pq_spend(previous: &Tx, shared_index: u32) -> PqSpend {
+    pq_spend_outpoint(previous.txid(), shared_index)
+}
+
+/// Spends the PQ output at `shared_index` of `txid` (protocol byte order).
+pub fn pq_spend_outpoint(txid: [u8; 32], shared_index: u32) -> PqSpend {
+    PqSpend(zakura_chain::transparent::PqInput {
+        outpoint: OutPoint {
+            hash: transaction::Hash(txid),
+            index: shared_index,
+        },
+        sequence: u32::MAX,
+        unlock_script: Script::new(&[0x51]),
+    })
+}
+
+fn pq_output(value: i64, commitment: [u8; 32]) -> zakura_chain::transparent::PqOutput {
+    zakura_chain::transparent::PqOutput {
+        value: Amount::try_from(value).unwrap(),
+        lock: zakura_chain::transparent::PqLock {
+            parameters: zakura_chain::transparent::PqParameters::Bonsai,
+            commitment,
+        },
+    }
+}
+
+/// A ZIP 248 v7 coinbase transaction at `height` (Bundle Type 1, no transparent inputs)
+/// paying `legacy_outputs` and `pq_outputs`.
+pub fn v7_coinbase(
+    height: u32,
+    legacy_outputs: &[(i64, &[u8])],
+    pq_outputs: &[(i64, [u8; 32])],
+) -> Tx {
+    use zakura_chain::parameters::NetworkUpgrade;
+    use zakura_chain::transaction::v7::{CoinbaseBundle, V7Fields, ValueDeltas};
+    let total_out: i64 = legacy_outputs
+        .iter()
+        .map(|(v, _)| *v)
+        .chain(pq_outputs.iter().map(|(v, _)| *v))
+        .sum();
+    let subsidy = Amount::try_from(total_out).unwrap();
+    let coinbase = CoinbaseBundle::new(Height(height), subsidy, vec![], vec![], None).unwrap();
+    let v7_fields = V7Fields {
+        value_deltas: ValueDeltas {
+            transparent: Amount::try_from(-total_out).unwrap(),
+            coinbase: Amount::try_from(total_out).unwrap(),
+            fee: Amount::zero(),
+            nsm: Amount::zero(),
+        },
+        coinbase: Some(coinbase),
+        pq_inputs: Vec::new(),
+        pq_outputs: pq_outputs.iter().map(|(v, c)| pq_output(*v, *c)).collect(),
+    };
+    reparse(Transaction::V7 {
+        network_upgrade: NetworkUpgrade::Nu8,
+        lock_time: LockTime::unlocked(),
+        expiry_height: Height(0),
+        inputs: Vec::new(),
+        outputs: legacy_outputs
+            .iter()
+            .map(|(value, script)| Output {
+                value: Amount::try_from(*value).unwrap(),
+                lock_script: Script::new(script),
+            })
+            .collect(),
+        sapling_shielded_data: None,
+        orchard_shielded_data: None,
+        ironwood_shielded_data: None,
+        v7_fields: Box::new(v7_fields),
+    })
+}
+
+/// A synthetic ZIP 248 v7 non-coinbase transaction with arbitrary legacy, PQ,
+/// Ironwood, fee (Bundle Type 5), and ZIP 233 NSM removal (Bundle Type 6) parts.
+#[derive(Clone, Debug, Default)]
+pub struct V7Tx {
+    pub inputs: Vec<Spend>,
+    pub outputs: Vec<(i64, Vec<u8>)>,
+    pub pq_inputs: Vec<PqSpend>,
+    pub pq_outputs: Vec<(i64, [u8; 32])>,
+    /// Paid miner fee in zatoshis (encoded as `-fee` in Bundle Type 5).
+    pub fee: i64,
+    /// Burned ZIP 233 NSM removal in zatoshis (encoded as `-nsm_burn` in Bundle Type 6).
+    pub nsm_burn: i64,
+    /// Optional Ironwood bundle value balance (negative = shielding into Ironwood).
+    pub ironwood: Option<i64>,
+}
+
+impl V7Tx {
+    pub fn build(self) -> Tx {
+        use zakura_chain::parameters::NetworkUpgrade;
+        use zakura_chain::transaction::v7::{V7Fields, ValueDeltas};
+        let ironwood_shielded_data = self.ironwood.map(|value| {
+            let Transaction::V6 {
+                mut ironwood_shielded_data,
+                ..
+            } = ironwood_fixture().0
+            else {
+                panic!("fixture is V6");
+            };
+            let bundle = ironwood_shielded_data.as_mut().unwrap();
+            bundle.value_balance = Amount::try_from(value).unwrap();
+            ironwood_shielded_data.unwrap()
+        });
+        let ironwood_delta = self.ironwood.unwrap_or(0);
+        // Value pool deltas sum to zero: transparent + ironwood + (-fee) + (-nsm_burn) == 0.
+        let transparent_delta = self.fee + self.nsm_burn - ironwood_delta;
+        let v7_fields = V7Fields {
+            value_deltas: ValueDeltas {
+                transparent: Amount::try_from(transparent_delta).unwrap(),
+                coinbase: Amount::zero(),
+                fee: Amount::try_from(-self.fee).unwrap(),
+                nsm: Amount::try_from(-self.nsm_burn).unwrap(),
+            },
+            coinbase: None,
+            pq_inputs: self.pq_inputs.into_iter().map(|s| s.0).collect(),
+            pq_outputs: self
+                .pq_outputs
+                .into_iter()
+                .map(|(v, c)| pq_output(v, c))
+                .collect(),
+        };
+        reparse(Transaction::V7 {
+            network_upgrade: NetworkUpgrade::Nu8,
+            lock_time: LockTime::unlocked(),
+            expiry_height: Height(0),
+            inputs: self.inputs.into_iter().map(|s| s.0).collect(),
+            outputs: self
+                .outputs
+                .into_iter()
+                .map(|(value, script)| Output {
+                    value: Amount::try_from(value).unwrap(),
+                    lock_script: Script::new(&script),
+                })
+                .collect(),
+            sapling_shielded_data: None,
+            orchard_shielded_data: None,
+            ironwood_shielded_data: ironwood_shielded_data.map(Box::new),
+            v7_fields: Box::new(v7_fields),
+        })
+    }
+}
+
 /// A V6 transaction with the fixture's Ironwood Actions and the given transparent
 /// parts and value balances.
 pub struct Mixed {
@@ -273,8 +422,8 @@ pub fn ironwood_coinbase(height: u32) -> Tx {
 }
 
 /// A synthetic block envelope around the serialized transactions `transactions`:
-/// zero roots, and `nonce` distinguishes hashes. Returns the raw block hex, as
-/// `getblock` answers at verbosity zero, and its hash in display order.
+/// sealed header Merkle root, and `nonce` distinguishes hashes. Returns the raw
+/// block hex, as `getblock` answers at verbosity zero, and its hash in display order.
 pub fn block_from_raw(transactions: &[Vec<u8>], nonce: u8) -> (String, String) {
     let mut raw = vec![0u8; 140];
     raw[..4].copy_from_slice(&4u32.to_le_bytes());
@@ -286,8 +435,13 @@ pub fn block_from_raw(transactions: &[Vec<u8>], nonce: u8) -> (String, String) {
     for transaction in transactions {
         raw.extend_from_slice(transaction);
     }
-    let parsed = Block::zcash_deserialize(&mut raw.as_slice()).unwrap();
-    (hex::encode(raw), parsed.hash().to_string())
+    let mut parsed = Block::zcash_deserialize(&mut raw.as_slice()).unwrap();
+    if !parsed.transactions.is_empty() {
+        let root = parsed.transactions.iter().collect();
+        std::sync::Arc::make_mut(&mut parsed.header).merkle_root = root;
+    }
+    let sealed = parsed.zcash_serialize_to_vec().unwrap();
+    (hex::encode(sealed), parsed.hash().to_string())
 }
 
 /// [`block_from_raw`] for synthetic transactions.
