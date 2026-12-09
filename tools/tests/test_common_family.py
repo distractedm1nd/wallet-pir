@@ -17,18 +17,18 @@ class CommonFamilyTests(unittest.TestCase):
                       'rev': self.revision}
         self.patches = {'zakura-protocol': dict(self.patch),
                         'zakura-reddsa': dict(self.patch)}
-        self.package = {'name': 'zakura-reddsa', 'version': '4.0.0-rc0',
+        self.package = {'name': 'zakura-reddsa', 'version': '7.0.0-alpha.5',
                         'source': f"git+{self.patch['git']}?rev={self.revision}#{self.revision}"}
 
     def test_current_family_passes(self):
         self.assertEqual(boundary.common_family_violations([self.package], self.patches), [])
 
     def test_old_transitive_copy_is_rejected_alongside_current_copy(self):
-        old = {**self.package, 'version': '3.0.0',
+        old = {**self.package, 'version': '4.0.0',
                'source': 'registry+https://github.com/rust-lang/crates.io-index'}
         problems = boundary.common_family_violations([self.package, old], self.patches)
         self.assertEqual(len(problems), 1)
-        self.assertIn('zakura-reddsa 3.0.0', problems[0])
+        self.assertIn('zakura-reddsa 4.0.0', problems[0])
 
     def test_current_version_from_another_source_is_rejected(self):
         other = {**self.package, 'source': 'registry+https://github.com/rust-lang/crates.io-index'}
@@ -43,11 +43,11 @@ class CommonFamilyTests(unittest.TestCase):
         self.assertEqual(boundary.common_family_violations([other], self.patches), [])
 
     def test_published_release_without_overrides(self):
-        """Published Common 4.0.0 is accepted while stale and mixed-source copies are refused."""
-        published = {**self.package, 'version': '4.0.0',
+        """Published Common 7.0.0 is accepted while stale and mixed-source copies are refused."""
+        published = {**self.package, 'version': '7.0.0',
                      'source': 'registry+https://github.com/rust-lang/crates.io-index'}
         self.assertEqual(boundary.common_family_violations([published], {}), [])
-        for bad in [{**published, 'version': '4.0.0-rc1'}, self.package]:
+        for bad in [{**published, 'version': '7.0.0-alpha.5'}, self.package]:
             self.assertTrue(boundary.common_family_violations([published, bad], {}))
         self.assertTrue(boundary.common_family_violations([published],
                         {'zakura-reddsa': self.patch}))

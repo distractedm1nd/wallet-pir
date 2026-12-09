@@ -29,8 +29,8 @@ else the first on `PATH`) and imports the Python test suites' third-party module
 it suppresses subprocess output and never prints tokens. Missing dependencies are
 fixed explicitly, not by interactive repair in a test command.
 
-The service workspace uses the published Common 4.0.0 release, with no Common
-patch, and its root patch keeps the wallet-library family on one revision. The
+The service workspace pins the Common v7 family (`7.0.0-alpha.5`) and keeps the
+wallet-library family on one revision through root `[patch.crates-io]` entries. The
 dependency boundary check rejects older Common releases and copies resolved from
 another source, including stale lockfile entries. The released frozen-client fixture retains its independent historical
 dependencies for interoperability checks.

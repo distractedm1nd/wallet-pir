@@ -118,9 +118,9 @@ pir-query-server = { path = "../../src/pir-query-server", optional = true }
 pir-sync-manager = { path = "../../src/shared/pir-sync-manager", optional = true }
 transparent-shared = { path = "../../src/transparent/transparent-shared", optional = true }
 zakura-server-chain = { path = "../../src/shared/pir-chain", default-features = false, optional = true }
-zakura-pir-client = { version = "=0.0.1-rc5", default-features = false, optional = true }
-zakura-pir-publisher = { version = "=0.0.1-rc5", default-features = false, optional = true }
-zakura-pir-protocol = { version = "=0.0.1-rc5", default-features = false, optional = true }
+zakura-pir-client = { version = "=0.2.0-alpha.1", default-features = false, optional = true }
+zakura-pir-publisher = { version = "=0.2.0-alpha.1", default-features = false, optional = true }
+zakura-pir-protocol = { version = "=0.2.0-alpha.1", default-features = false, optional = true }
 pir-pipeline = { path = "../../src/shared/pir-pipeline" }
 hex = { version = "0.4", optional = true }
 sha2 = { version = "0.10", optional = true }
@@ -162,9 +162,9 @@ test = false
 
 [dev-dependencies]
 # Address fixtures belong to the wallet consumer tests, never serving libraries.
-transparent = { package = "zakura-transparent", version = "=4.0.0", default-features = false }
+transparent = { package = "zakura-transparent", version = "=7.0.0-alpha.5", default-features = false }
 pir-sync-manager = { path = "../../src/shared/pir-sync-manager" }
-zakura-pir-query-server = { version = "=0.0.1-rc5", default-features = false, features = ["transparent", "receiver"] }
+zakura-pir-query-server = { version = "=0.2.0-alpha.1", default-features = false, features = ["transparent", "receiver"] }
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 sha2 = "0.10"
