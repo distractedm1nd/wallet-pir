@@ -1407,19 +1407,21 @@ mod live {
     fn raw_block(parent: [u8; 32], height: u32, nonce: u8) -> Vec<u8> {
         // A syntactically valid header and a coinbase with no outputs; consensus
         // is the node's job, not the controller's. The chain parser rejects
-        // blocks without transactions.
+        // blocks without transactions or with a mismatched header Merkle root.
+        // A height-zero coinbase must carry the real genesis script, and nothing
+        // here reads coinbase heights, so genesis encodes height one.
+        let cb = zakura_server_chain::testing::coinbase(height.max(1), &[]);
         let mut raw = 4u32.to_le_bytes().to_vec();
         raw.extend(parent);
-        raw.extend([0; 64]);
+        raw.extend(cb.txid());
+        raw.extend([0; 32]);
         raw.extend(1_700_000_000u32.to_le_bytes());
         raw.extend(0x1f07ffffu32.to_le_bytes());
         raw.extend([nonce; 32]);
         raw.extend([0xfd, 0x40, 0x05]);
         raw.extend([0; 1344]);
         raw.push(1);
-        // A height-zero coinbase must carry the real genesis script, and nothing
-        // here reads coinbase heights, so genesis encodes height one.
-        raw.extend(zakura_server_chain::testing::coinbase(height.max(1), &[]).bytes());
+        raw.extend(cb.bytes());
         raw
     }
 

@@ -229,3 +229,205 @@ fn outputs_round_trip_and_reject_out_of_range_values() {
     negative[..8].copy_from_slice(&(-1i64).to_le_bytes());
     assert!(Output::zcash_deserialize(negative.as_slice()).is_err());
 }
+
+#[test]
+fn future_consensus_branch_ids_decode_across_v5_v6_and_v7() {
+    let future_branch = 0xdead_beef_u32.to_le_bytes();
+
+    // v6 Ironwood transaction under an unknown future consensus branch ID.
+    let v6_orig =
+        hex::decode(include_str!("../../tests/fixtures/ironwood-fee-expiry.hex").trim()).unwrap();
+    let v6_decoded = Transaction::zcash_deserialize(&mut v6_orig.as_slice()).unwrap();
+    let mut v6_future = v6_orig.clone();
+    v6_future[8..12].copy_from_slice(&future_branch);
+    let v6_future_decoded = Transaction::zcash_deserialize(&mut v6_future.as_slice()).unwrap();
+    assert_ne!(v6_future_decoded.hash(), v6_decoded.hash());
+    assert_eq!(
+        v6_future_decoded.ironwood_actions().count(),
+        v6_decoded.ironwood_actions().count()
+    );
+    assert_eq!(
+        v6_future_decoded.expiry_height().map(|h| h.0),
+        v6_decoded.expiry_height().map(|h| h.0)
+    );
+
+    // v5 transaction under an unknown future consensus branch ID.
+    let v5_orig = zakura_chain::transaction::Transaction::V5 {
+        network_upgrade: zakura_chain::parameters::NetworkUpgrade::Nu5,
+        lock_time: zakura_chain::transaction::LockTime::unlocked(),
+        expiry_height: zakura_chain::block::Height(0),
+        inputs: vec![],
+        outputs: vec![zakura_chain::transparent::Output {
+            value: zakura_chain::amount::Amount::try_from(1_000).unwrap(),
+            lock_script: zakura_chain::transparent::Script::new(&[0x51]),
+        }],
+        sapling_shielded_data: None,
+        orchard_shielded_data: None,
+    }
+    .zcash_serialize_to_vec()
+    .unwrap();
+    let v5_decoded = Transaction::zcash_deserialize(&mut v5_orig.as_slice()).unwrap();
+    let mut v5_future = v5_orig.clone();
+    v5_future[8..12].copy_from_slice(&future_branch);
+    let v5_future_decoded = Transaction::zcash_deserialize(&mut v5_future.as_slice()).unwrap();
+    assert_ne!(v5_future_decoded.hash(), v5_decoded.hash());
+    assert_eq!(v5_future_decoded.outputs(), v5_decoded.outputs());
+
+    // v7 transaction (with PQ output and explicit fee) under an unknown future consensus branch ID.
+    let v7_orig = zakura_chain::transaction::Transaction::V7 {
+        network_upgrade: zakura_chain::parameters::NetworkUpgrade::Nu8,
+        lock_time: zakura_chain::transaction::LockTime::unlocked(),
+        expiry_height: zakura_chain::block::Height(0),
+        inputs: vec![],
+        outputs: vec![zakura_chain::transparent::Output {
+            value: zakura_chain::amount::Amount::try_from(2_000).unwrap(),
+            lock_script: zakura_chain::transparent::Script::new(&[0x51]),
+        }],
+        sapling_shielded_data: None,
+        orchard_shielded_data: None,
+        ironwood_shielded_data: None,
+        v7_fields: Box::new(zakura_chain::transaction::v7::V7Fields {
+            value_deltas: zakura_chain::transaction::v7::ValueDeltas {
+                transparent: zakura_chain::amount::Amount::try_from(1_000).unwrap(),
+                coinbase: zakura_chain::amount::Amount::zero(),
+                fee: zakura_chain::amount::Amount::try_from(-1_000).unwrap(),
+                nsm: zakura_chain::amount::Amount::zero(),
+            },
+            coinbase: None,
+            pq_inputs: vec![],
+            pq_outputs: vec![zakura_chain::transparent::PqOutput {
+                value: zakura_chain::amount::Amount::try_from(3_000).unwrap(),
+                lock: zakura_chain::transparent::PqLock {
+                    parameters: zakura_chain::transparent::PqParameters::Bonsai,
+                    commitment: [0xab; 32],
+                },
+            }],
+        }),
+    }
+    .zcash_serialize_to_vec()
+    .unwrap();
+    let v7_decoded = Transaction::zcash_deserialize(&mut v7_orig.as_slice()).unwrap();
+    let mut v7_future = v7_orig.clone();
+    v7_future[8..12].copy_from_slice(&future_branch);
+    let v7_future_decoded = Transaction::zcash_deserialize(&mut v7_future.as_slice()).unwrap();
+    assert_ne!(v7_future_decoded.hash(), v7_decoded.hash());
+    assert_eq!(v7_future_decoded.outputs(), v7_decoded.outputs());
+    assert_eq!(v7_future_decoded.pq_outputs(), v7_decoded.pq_outputs());
+    assert_eq!(v7_future_decoded.v7_fee(), Some(1_000));
+
+    // Shared block decode enforces header.merkle_root == block.merkle_root() across a
+    // multi-transaction block (with an odd transaction count so padding is also exercised).
+    let expected_merkle = {
+        use sha2::{Digest, Sha256};
+        let d = |a: [u8; 32], b: [u8; 32]| -> [u8; 32] {
+            let mut h = Sha256::new();
+            h.update(a);
+            h.update(b);
+            Sha256::digest(h.finalize()).into()
+        };
+        let left = d(v5_future_decoded.hash().0, v6_future_decoded.hash().0);
+        let right = d(v7_future_decoded.hash().0, v7_future_decoded.hash().0);
+        d(left, right)
+    };
+    let mut block_raw = vec![0u8; 140];
+    block_raw[..4].copy_from_slice(&4u32.to_le_bytes());
+    block_raw[36..68].copy_from_slice(&expected_merkle);
+    block_raw.extend_from_slice(&[0xfd, 0x40, 0x05]);
+    block_raw.extend_from_slice(&[0; 1344]);
+    block_raw.push(3);
+    block_raw.extend_from_slice(&v5_future);
+    block_raw.extend_from_slice(&v6_future);
+    block_raw.extend_from_slice(&v7_future);
+    let parsed = Block::zcash_deserialize(&mut block_raw.as_slice()).unwrap();
+    assert_eq!(parsed.transactions.len(), 3);
+    assert_eq!(parsed.transactions[2].hash(), v7_future_decoded.hash());
+
+    // Flipping one bit in header.merkle_root causes Block::zcash_deserialize to fail loudly
+    // without advancing the input cursor.
+    let mut bad_merkle = block_raw;
+    bad_merkle[36] ^= 1;
+    let mut cursor = bad_merkle.as_slice();
+    let err = Block::zcash_deserialize(&mut cursor).unwrap_err();
+    assert!(err.to_string().contains("merkle root"), "{err}");
+    assert_eq!(cursor.len(), bad_merkle.len());
+}
+
+#[cfg(feature = "testing")]
+#[test]
+fn v7_decode_rejects_invalid_coinbase_and_fee_deltas() {
+    use zakura_chain::amount::Amount;
+    use zakura_chain::block::Height;
+    use zakura_chain::parameters::NetworkUpgrade;
+    use zakura_chain::serialization::ZcashSerialize;
+    use zakura_chain::transaction::v7::{CoinbaseBundle, V7Fields, ValueDeltas};
+    use zakura_chain::transaction::{LockTime, Transaction as ZakuraTx};
+    use zakura_chain::transparent::{Output as ZakuraOutput, Script as ZakuraScript};
+
+    // Positive fee delta on a non-coinbase v7 transaction must be rejected.
+    let positive_fee_non_cb = ZakuraTx::V7 {
+        network_upgrade: NetworkUpgrade::Nu8,
+        lock_time: LockTime::unlocked(),
+        expiry_height: Height(0),
+        inputs: vec![],
+        outputs: vec![ZakuraOutput {
+            value: Amount::try_from(1_000).unwrap(),
+            lock_script: ZakuraScript::new(&[0x51]),
+        }],
+        sapling_shielded_data: None,
+        orchard_shielded_data: None,
+        ironwood_shielded_data: None,
+        v7_fields: Box::new(V7Fields {
+            value_deltas: ValueDeltas {
+                transparent: Amount::try_from(-1_000).unwrap(),
+                coinbase: Amount::zero(),
+                fee: Amount::try_from(500).unwrap(),
+                nsm: Amount::zero(),
+            },
+            coinbase: None,
+            pq_inputs: vec![],
+            pq_outputs: vec![],
+        }),
+    }
+    .zcash_serialize_to_vec()
+    .unwrap();
+    let err = Transaction::zcash_deserialize(&mut positive_fee_non_cb.as_slice()).unwrap_err();
+    assert!(err.to_string().contains("positive fee delta"), "{err}");
+
+    // Negative fee delta on a v7 coinbase must be rejected.
+    let cb = CoinbaseBundle::new(
+        Height(10),
+        Amount::try_from(1_000).unwrap(),
+        vec![],
+        vec![],
+        None,
+    )
+    .unwrap();
+    let negative_fee_cb = ZakuraTx::V7 {
+        network_upgrade: NetworkUpgrade::Nu8,
+        lock_time: LockTime::unlocked(),
+        expiry_height: Height(10),
+        inputs: vec![],
+        outputs: vec![ZakuraOutput {
+            value: Amount::try_from(1_000).unwrap(),
+            lock_script: ZakuraScript::new(&[0x51]),
+        }],
+        sapling_shielded_data: None,
+        orchard_shielded_data: None,
+        ironwood_shielded_data: None,
+        v7_fields: Box::new(V7Fields {
+            value_deltas: ValueDeltas {
+                transparent: Amount::try_from(-1_000).unwrap(),
+                coinbase: Amount::try_from(1_000).unwrap(),
+                fee: Amount::try_from(-500).unwrap(),
+                nsm: Amount::zero(),
+            },
+            coinbase: Some(cb),
+            pq_inputs: vec![],
+            pq_outputs: vec![],
+        }),
+    }
+    .zcash_serialize_to_vec()
+    .unwrap();
+    let err = Transaction::zcash_deserialize(&mut negative_fee_cb.as_slice()).unwrap_err();
+    assert!(err.to_string().contains("negative fee delta"), "{err}");
+}

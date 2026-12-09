@@ -15,6 +15,7 @@ import time
 
 ACTIVATION_HEIGHT = 3_428_143
 TRANSACTION_SHA256 = '566aa040e2513afcc1c08818af4ac69b61df32d97a451e6bdad498b3259d5f4c'
+TRANSACTION_TXID = bytes.fromhex('f337d9675817668120ae626021f61e5350ff5412beeb5e42b67bd412452b8d13')[::-1]
 RECORD_SHA256 = ['51a0d990e2b52297907170a1ab57b950d4378c5a2213f00eab8754770fcc3c8b',
                  '68a35ee80643b901a70a9d8af20a6ac9f72964f5740bc88cdd1d20df0706952d']
 SHARD_RECORDS = 32768 * 33
@@ -42,6 +43,19 @@ def confirmation_transaction(height):
                             + '00' * 4 + '00' * 8 + '000000'))
 
 
+def sha256d(data):
+    return hashlib.sha256(hashlib.sha256(data).digest()).digest()
+
+
+def merkle_root(hashes):
+    level = list(hashes)
+    while len(level) > 1:
+        if len(level) % 2:
+            level.append(level[-1])
+        level = [sha256d(level[i] + level[i + 1]) for i in range(0, len(level), 2)]
+    return level[0]
+
+
 def compact_size(count):
     return bytes([count]) if count < 253 else b'\xfd' + count.to_bytes(2, 'little')
 
@@ -67,14 +81,23 @@ class Chain:
         if len(bytes.fromhex(self.bulk)) + 1487 > 2_000_000:
             raise ValueError('fixture block exceeds the ordinary raw-block bound')
         self.single = (b'\x01' + transaction).hex()
+        bulk_root = merkle_root([TRANSACTION_TXID] * transactions)
+        single_root = TRANSACTION_TXID
         previous = bytes(32)
         for index in range(initial_blocks + confirmations + blocks - 1):
+            if index < initial_blocks:
+                root = bulk_root
+            elif index <= self.initial_tip:
+                root = sha256d(confirmation_transaction(ACTIVATION_HEIGHT + index))
+            else:
+                root = single_root
             header = bytearray(140)
             header[:4] = (4).to_bytes(4, 'little')
             header[4:36] = previous
+            header[36:68] = root
             header[108:112] = index.to_bytes(4, 'little')
             header.extend(b'\xfd\x40\x05' + bytes(1344))
-            previous = hashlib.sha256(hashlib.sha256(header).digest()).digest()
+            previous = sha256d(header)
             display = previous[::-1].hex()
             self.blocks.append((display, header.hex()))
             self.hashes[display] = index

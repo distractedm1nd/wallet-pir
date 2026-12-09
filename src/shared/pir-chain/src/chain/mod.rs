@@ -97,6 +97,27 @@ impl Output {
         Ok(bytes)
     }
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PqOutput {
+    pub outpoint_index: u32,
+    pub value: Amount,
+    pub format: u8,
+    pub scheme: u8,
+    pub commitment: [u8; 32],
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ResolvedOutput {
+    Legacy(Output),
+    Pq(PqOutput),
+}
+impl ResolvedOutput {
+    pub(crate) fn value(&self) -> Amount {
+        match self {
+            Self::Legacy(output) => output.value,
+            Self::Pq(output) => output.value,
+        }
+    }
+}
 #[derive(Clone, Debug)]
 pub(crate) struct Utxo {
     pub output: Output,
@@ -149,6 +170,11 @@ impl Header {
 impl Block {
     /// Reads one block from the start of `input` and advances it past the block. At
     /// most [`MAX_BLOCK_BYTES`] are read.
+    ///
+    /// Verifies `block.merkle_root() == block.header.merkle_root` to catch txid
+    /// digest divergence (including under unknown future consensus branch IDs).
+    /// Callers rely on a consensus-validating upstream node for transaction
+    /// uniqueness (CVE-2012-2459) and semantic validity.
     pub(crate) fn zcash_deserialize(input: &mut &[u8]) -> io::Result<Self> {
         let mut reader = &input[..input.len().min(MAX_BLOCK_BYTES as usize)];
         let (header, hash) = Header::read(&mut reader)?;
@@ -160,21 +186,25 @@ impl Block {
         for _ in 0..count {
             transactions.push(Arc::new(Transaction::zcash_deserialize(&mut reader)?));
         }
-        *input = &input[input.len().min(MAX_BLOCK_BYTES as usize) - reader.len()..];
-        Ok(Self {
+        let consumed = input.len().min(MAX_BLOCK_BYTES as usize) - reader.len();
+        let block = Self {
             hash,
             header,
             transactions,
-        })
+        };
+        if block.merkle_root() != block.header.merkle_root {
+            return Err(io::Error::other(
+                "block transactions do not match its header merkle root",
+            ));
+        }
+        *input = &input[consumed..];
+        Ok(block)
     }
     pub(crate) fn hash(&self) -> Hash {
         self.hash
     }
     pub(crate) fn coinbase_height(&self) -> Option<Height> {
-        match self.transactions.first()?.inputs().first()? {
-            Input::Coinbase { height } => *height,
-            _ => None,
-        }
+        self.transactions.first()?.coinbase_height()
     }
     pub(crate) fn merkle_root(&self) -> [u8; 32] {
         let mut hashes: Vec<_> = self.transactions.iter().map(|tx| tx.hash().0).collect();

@@ -414,19 +414,22 @@ mod tests {
         // Syntactically valid headers and coinbase-only blocks with no outputs
         // are sufficient here: the mock node represents consensus acceptance,
         // which is not this controller's job. No proof-of-work is asserted by
-        // this fixture. The chain parser rejects blocks without transactions.
+        // this fixture. The chain parser rejects blocks without transactions
+        // or with a mismatched header Merkle root.
+        // A height-zero coinbase must carry the real genesis script, and nothing
+        // here reads coinbase heights, so genesis encodes height one.
+        let cb = zakura_server_chain::testing::coinbase(height.max(1), &[]);
         let mut raw = 4u32.to_le_bytes().to_vec();
         raw.extend(parent);
-        raw.extend([0; 64]);
+        raw.extend(cb.txid());
+        raw.extend([0; 32]);
         raw.extend(1_700_000_000u32.to_le_bytes());
         raw.extend(0x1f07ffffu32.to_le_bytes());
         raw.extend([nonce; 32]);
         raw.extend([0xfd, 0x40, 0x05]);
         raw.extend([0; 1344]);
         raw.push(1);
-        // A height-zero coinbase must carry the real genesis script, and nothing
-        // here reads coinbase heights, so genesis encodes height one.
-        raw.extend(zakura_server_chain::testing::coinbase(height.max(1), &[]).bytes());
+        raw.extend(cb.bytes());
         raw
     }
     fn hash(raw: &[u8]) -> BlockHash {
