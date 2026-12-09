@@ -400,4 +400,28 @@ mod tests {
             assert_eq!(action.fee_zatoshis, Some(10000));
         }
     }
+
+    #[cfg(feature = "testing")]
+    #[test]
+    fn v7_pq_to_ironwood_shielding_uses_explicit_fee_without_prevout_lookups() {
+        use crate::testing::{V7Tx, pq_spend_outpoint};
+        let shield = V7Tx {
+            pq_inputs: vec![pq_spend_outpoint([0x55; 32], 2)],
+            ironwood: Some(-90_000),
+            fee: 10_000,
+            ..Default::default()
+        }
+        .build();
+        let tx = Transaction::zcash_deserialize(&mut shield.bytes().as_slice()).unwrap();
+        #[cfg(feature = "rpc")]
+        assert!(!fee::needs_prevouts(&tx));
+        // Empty `spent` map proves v7 reads the fee from Bundle Type 5 without prevout values.
+        let actions = raw_transaction_actions(&shield.bytes(), &HashMap::new()).unwrap();
+        assert!(!actions.is_empty());
+        for action in actions {
+            assert!(action.has_transparent_inputs);
+            assert!(!action.has_transparent_outputs);
+            assert_eq!(action.fee_zatoshis, Some(10_000));
+        }
+    }
 }

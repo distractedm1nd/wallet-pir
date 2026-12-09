@@ -188,6 +188,53 @@ async fn the_database_reader_agrees_with_rpc_and_refuses_missing_blocks() {
     assert!(StateReader::open(empty.path(), Network::Mainnet).is_err());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_database_reader_resolves_v7_coinbase_and_pq_prevouts_across_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config {
+        cache_dir: dir.path().to_path_buf(),
+        ephemeral: false,
+        ..Config::default()
+    };
+    let mut primary = FinalizedState::new(&config, &NodeNetwork::Mainnet).unwrap();
+    let genesis =
+        Block::zcash_deserialize(&zakura_test::vectors::BLOCK_MAINNET_GENESIS_BYTES[..]).unwrap();
+    commit(&mut primary, &genesis);
+
+    let pq_a = [0x11; 32];
+    let pq_b = [0x22; 32];
+    // Block 1: v7 coinbase with legacy output (index 0) and PQ output (shared index 1).
+    let cb1 = v7_coinbase(1, &[(50_000, P2PKH)], &[(40_000, pq_a)]);
+    let first = child(&genesis, std::slice::from_ref(&cb1));
+    commit(&mut primary, &first);
+
+    // Block 2: v7 coinbase + cross-block PQ spend of cb1:1 paying legacy P2PKH and PQ output.
+    let cb2 = v7_coinbase(2, &[(10_000, P2PKH)], &[]);
+    let pq_spend_tx = V7Tx {
+        pq_inputs: vec![pq_spend(&cb1, 1)],
+        outputs: vec![(19_000, P2PKH.to_vec())],
+        pq_outputs: vec![(20_000, pq_b)],
+        fee: 1_000,
+        ..Default::default()
+    }
+    .build();
+    let second = child(&first, &[cb2, pq_spend_tx]);
+    commit(&mut primary, &second);
+
+    let reader = StateReader::open(dir.path(), Network::Mainnet).unwrap();
+    let read = reader.transparent_block(2).unwrap();
+    assert_eq!(read.transactions.len(), 2);
+    assert!(read.transactions[0].coinbase);
+    assert_eq!(read.transactions[0].fee, Fee::NotApplicable);
+    assert_eq!(read.transactions[1].fee, Fee::Exact(1_000));
+    assert_eq!(read.transactions[1].transparent_input_count, 1);
+    assert_eq!(read.transactions[1].pq_inputs.len(), 1);
+    assert_eq!(read.transactions[1].pq_inputs[0].spent.value, 40_000);
+    assert_eq!(read.transactions[1].pq_inputs[0].spent.commitment, pq_a);
+    assert_eq!(read.transactions[1].pq_outputs.len(), 1);
+    assert_eq!(read.transactions[1].pq_outputs[0].outpoint_index, 1);
+}
+
 /// Every file under `dir` with its contents, so a refused open can be shown to
 /// have left the node's database exactly as it was.
 fn files(dir: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {

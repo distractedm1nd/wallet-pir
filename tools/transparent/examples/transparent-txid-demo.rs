@@ -107,6 +107,14 @@ impl PreviousOutputs for Parents {
     fn previous_output(&mut self, txid: [u8; 32], index: u32) -> Result<Option<Output>, BoxError> {
         Ok(self.0.get(&(txid, index)).cloned())
     }
+
+    fn previous_pq_output(
+        &mut self,
+        _: [u8; 32],
+        _: u32,
+    ) -> Result<Option<zakura_server_chain::transparent::PqOutput>, BoxError> {
+        Ok(None)
+    }
 }
 
 fn checked_bytes(raw: &str, digest: &str) -> Result<Vec<u8>, Error> {

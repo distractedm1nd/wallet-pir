@@ -354,6 +354,19 @@ mod tests {
         assert_eq!(Network::Mainnet.ironwood_activation(), 3_428_143);
     }
 
+    #[cfg(feature = "testing")]
+    #[test]
+    fn v7_coinbase_block_passes_receiver_height_check() {
+        let cb = crate::testing::v7_coinbase(4_726_000, &[(10_000, &[0x51])], &[]);
+        let (raw_hex, _) = crate::testing::block(&[cb], 0);
+        let raw = hex::decode(raw_hex).unwrap();
+        let extracted = super::extract_block(&raw, 4_726_000, 100).unwrap();
+        assert_eq!(extracted.height, 4_726_000);
+        assert_eq!(extracted.start_position, 100);
+        assert_eq!(extracted.end_position, 100);
+        assert!(super::extract_block(&raw, 4_726_001, 100).is_err());
+    }
+
     /// The node reads, against an HTTP node double.
     #[cfg(feature = "rpc")]
     mod node {

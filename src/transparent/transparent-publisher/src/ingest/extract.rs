@@ -268,6 +268,14 @@ pub(crate) mod testing {
                 script: bytes.clone(),
             }))
         }
+
+        fn previous_pq_output(
+            &mut self,
+            _: [u8; 32],
+            _: u32,
+        ) -> Result<Option<zakura_server_chain::transparent::PqOutput>, BoxError> {
+            Ok(None)
+        }
     }
 
     /// `transactions` as one raw block, parsed as the node's would be.

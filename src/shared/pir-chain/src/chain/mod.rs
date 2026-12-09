@@ -97,6 +97,27 @@ impl Output {
         Ok(bytes)
     }
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PqOutput {
+    pub outpoint_index: u32,
+    pub value: Amount,
+    pub format: u8,
+    pub scheme: u8,
+    pub commitment: [u8; 32],
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ResolvedOutput {
+    Legacy(Output),
+    Pq(PqOutput),
+}
+impl ResolvedOutput {
+    pub(crate) fn value(&self) -> Amount {
+        match self {
+            Self::Legacy(output) => output.value,
+            Self::Pq(output) => output.value,
+        }
+    }
+}
 #[derive(Clone, Debug)]
 pub(crate) struct Utxo {
     pub output: Output,
@@ -171,10 +192,7 @@ impl Block {
         self.hash
     }
     pub(crate) fn coinbase_height(&self) -> Option<Height> {
-        match self.transactions.first()?.inputs().first()? {
-            Input::Coinbase { height } => *height,
-            _ => None,
-        }
+        self.transactions.first()?.coinbase_height()
     }
     pub(crate) fn merkle_root(&self) -> [u8; 32] {
         let mut hashes: Vec<_> = self.transactions.iter().map(|tx| tx.hash().0).collect();
