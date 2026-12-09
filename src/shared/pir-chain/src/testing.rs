@@ -237,7 +237,7 @@ impl Mixed {
             inputs: self.inputs.into_iter().map(|spend| spend.0).collect(),
             outputs: self.outputs.into_iter().map(output).collect(),
             sapling_shielded_data,
-            orchard_shielded_data,
+            orchard_shielded_data: orchard_shielded_data.map(Box::new),
             ironwood_shielded_data,
         })
     }

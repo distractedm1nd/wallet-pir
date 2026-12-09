@@ -29,11 +29,12 @@ else the first on `PATH`) and imports the Python test suites' third-party module
 it suppresses subprocess output and never prints tokens. Missing dependencies are
 fixed explicitly, not by interactive repair in a test command.
 
-The service workspace uses the published Common 4.0.0 release, with no Common
-patch, and its root patch keeps the wallet-library family on one revision. The
-dependency boundary check rejects older Common releases and copies resolved from
-another source, including stale lockfile entries. The released frozen-client fixture retains its independent historical
-dependencies for interoperability checks.
+The service workspace uses the published Common `7.0.0-rc.1` release (matching
+`zakura v1.10.0`) and keeps the wallet-library family on one revision through
+root patch entries. The dependency boundary check rejects older Common releases
+and copies resolved from another source, including stale lockfile entries. The
+released frozen-client fixture retains its independent historical dependencies
+for interoperability checks.
 
 PIR primitives come from the role packages in wallet-libraries. Publishers use
 `zakura-pir-publisher`, query evaluation uses `zakura-pir-query-server`, and
