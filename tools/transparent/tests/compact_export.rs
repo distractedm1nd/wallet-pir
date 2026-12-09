@@ -9,7 +9,7 @@ use transparent_tools::compact_blocks::{
     dataset::{decode, encode},
     proto::CompactBlock,
 };
-use zakura_server_chain::transparent::{BoxError, FetchedBlock, Output, PreviousOutputs};
+use zakura_server_chain::transparent::{BoxError, FetchedBlock, Output, PqOutput, PreviousOutputs};
 
 /// Resolves every spent output to a large value, for reading a block's shape.
 struct AnyOutput;
@@ -19,6 +19,20 @@ impl PreviousOutputs for AnyOutput {
         Ok(Some(Output {
             value: 2_100_000_000_000_000,
             script: vec![0x51],
+        }))
+    }
+
+    fn previous_pq_output(
+        &mut self,
+        _: [u8; 32],
+        index: u32,
+    ) -> Result<Option<PqOutput>, BoxError> {
+        Ok(Some(PqOutput {
+            value: 2_100_000_000_000_000,
+            format: 0,
+            scheme: 1,
+            commitment: [0; 32],
+            outpoint_index: index,
         }))
     }
 }
