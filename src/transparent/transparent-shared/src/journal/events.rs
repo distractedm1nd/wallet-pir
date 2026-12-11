@@ -8,8 +8,10 @@
 //! On disk:
 //!
 //! - `meta.json`: chain identity, start height, format version.
-//! - `events.bin`: append-only. Each entry is
-//!   `script_len u16 | script bytes | event[EVENT_BYTES]`.
+//! - `events.bin`: append-only. Each v4 entry is
+//!   `key_kind u8 | key_len u16 | key_bytes | event_len u16 | event_bytes`.
+//!   `key_kind == 0` stores a raw legacy locking script (`!event.is_pq()`);
+//!   `key_kind == 1` stores a 34-byte PQ lookup key (`event.is_pq()`).
 //! - `blocks.bin`: one fixed 48-byte record per covered height, ascending from
 //!   `start_height`: `block_hash[32] | offset u64 | event_count u64`.
 //! - `checkpoint.bin`: 16 bytes, the committed lengths of the other two.
@@ -33,14 +35,17 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use transparent_events::{EventError, TransparentEvent, EVENT_BYTES, MAX_EVENT_BYTES};
-use transparent_filter::{BlockHash, ScriptBytes};
+use transparent_filter::{BlockHash, LookupKey, PqLookupKey, ScriptBytes, PQ_LOOKUP_KEY_BYTES};
 
 /// Bump when the on-disk layout changes.
 ///
-/// Version 2 uses fixed 87-byte events; version 3 prefixes variable events
-/// with their length. Existing journals retain their codec when appended.
-/// Unsupported versions and identity mismatches are refused without relocation.
-const STORE_VERSION: u16 = 3;
+/// Version 4 stores typed lookup keys (`key_kind u8 | key_len u16 | key_bytes`)
+/// alongside length-prefixed events carrying `FLAG_PQ`. Unsupported versions
+/// and identity mismatches are refused without relocation.
+pub const STORE_VERSION: u16 = 4;
+
+const KEY_KIND_LEGACY: u8 = 0;
+const KEY_KIND_PQ: u8 = 1;
 
 const BLOCK_RECORD_BYTES: usize = 32 + 8 + 8;
 
@@ -122,7 +127,6 @@ impl EventStore {
     }
     /// Opens or creates the store, discarding anything past the checkpoint.
     ///
-    /// Existing version-2 and version-3 stores retain their on-disk codec.
     /// An incompatible identity or unsupported version is refused untouched:
     /// restarting a publisher must never implicitly reset indexed history.
     pub fn open(
@@ -149,8 +153,8 @@ impl EventStore {
         let meta_path = dir.join("meta.json");
         if meta_path.exists() {
             let found: Meta = serde_json::from_slice(&std::fs::read(&meta_path)?)?;
-            if !matches!(found.version, 2 | STORE_VERSION) {
-                return Err(EventStoreError::Invariant(format!("journal is version {}, this build reads versions 2 and {STORE_VERSION} and will not move it aside", found.version)));
+            if found.version != STORE_VERSION {
+                return Err(EventStoreError::Invariant(format!("journal is version {}, this build reads version {STORE_VERSION} and will not move it aside", found.version)));
             }
             if found.genesis_hash != wanted.genesis_hash
                 || found.start_height != wanted.start_height
@@ -253,7 +257,7 @@ impl EventStore {
             )));
         }
         let meta: Meta = serde_json::from_slice(&std::fs::read(&meta_path)?)?;
-        if !matches!(meta.version, 2 | STORE_VERSION) {
+        if meta.version != STORE_VERSION {
             return Err(EventStoreError::Invariant(format!(
                 "journal is version {}, this build reads {STORE_VERSION}",
                 meta.version
@@ -351,7 +355,7 @@ impl EventStore {
         &mut self,
         height: u64,
         block_hash: BlockHash,
-        events: &[(ScriptBytes, TransparentEvent)],
+        events: &[(LookupKey, TransparentEvent)],
     ) -> Result<(), EventStoreError> {
         if height != self.next_height() {
             return Err(EventStoreError::Invariant(format!(
@@ -362,25 +366,29 @@ impl EventStore {
         let offset = self.events_len;
         let mut buffer = Vec::new();
         transparent_events::check_transaction_consistency(events.iter().map(|(_, event)| event))?;
-        for (script, event) in events {
-            let length = u16::try_from(script.as_slice().len()).map_err(|_| {
+        for (key, event) in events {
+            if key.is_pq() != event.is_pq() {
+                return Err(EventStoreError::Invariant(
+                    "lookup key kind disagrees with event PQ flag".into(),
+                ));
+            }
+            let (kind, raw_key) = match key {
+                LookupKey::Legacy(script) => (KEY_KIND_LEGACY, script.as_slice()),
+                LookupKey::Pq(pq) => (KEY_KIND_PQ, pq.as_bytes().as_slice()),
+            };
+            let length = u16::try_from(raw_key.len()).map_err(|_| {
                 EventStoreError::Invariant(format!(
-                    "script of {} bytes is too long to store",
-                    script.as_slice().len()
+                    "lookup key of {} bytes is too long to store",
+                    raw_key.len()
                 ))
             })?;
+            buffer.push(kind);
             buffer.extend_from_slice(&length.to_le_bytes());
-            buffer.extend_from_slice(script.as_slice());
+            buffer.extend_from_slice(raw_key);
             event.validate_metadata()?;
-            if self.meta.version == 2 {
-                // Preserve the deployed fixed record codec. Metadata that this
-                // codec cannot represent remains explicitly unavailable on read.
-                buffer.extend_from_slice(&event.to_legacy_bytes());
-            } else {
-                let raw = event.to_bytes()?;
-                buffer.extend_from_slice(&(raw.len() as u16).to_le_bytes());
-                buffer.extend_from_slice(&raw);
-            }
+            let raw = event.to_bytes()?;
+            buffer.extend_from_slice(&(raw.len() as u16).to_le_bytes());
+            buffer.extend_from_slice(&raw);
         }
 
         let mut file = OpenOptions::new()
@@ -414,7 +422,7 @@ impl EventStore {
         &mut self,
         height: u64,
         block_hash: BlockHash,
-        events: &[(ScriptBytes, TransparentEvent)],
+        events: &[(LookupKey, TransparentEvent)],
         records: &[transparent_shard::txid_v2x::TransparentDisplayRecordV2x],
     ) -> Result<(), EventStoreError> {
         if height != self.next_height() {
@@ -423,8 +431,12 @@ impl EventStore {
         transparent_events::check_transaction_consistency(events.iter().map(|(_, event)| event))?;
         super::display_journal::validate_events(records, events)?;
         let (oversized, ordinary): (Vec<_>, Vec<_>) =
-            events.iter().cloned().partition(|(script, _)| {
-                script.as_slice().len() > super::display_journal::JOURNAL_SCRIPT_LIMIT
+            events.iter().cloned().partition(|(key, _)| {
+                matches!(
+                    key,
+                    LookupKey::Legacy(script)
+                        if script.as_slice().len() > super::display_journal::JOURNAL_SCRIPT_LIMIT
+                )
             });
         super::display_journal::write_with_events(&self.dir, block_hash, records, &oversized)?;
         self.append_block(height, block_hash, &ordinary)
@@ -460,7 +472,7 @@ impl EventStore {
     pub fn events_at(
         &self,
         height: u64,
-    ) -> Result<Option<Vec<(ScriptBytes, TransparentEvent)>>, EventStoreError> {
+    ) -> Result<Option<Vec<(LookupKey, TransparentEvent)>>, EventStoreError> {
         let Some(entry) = self.block_at(height) else {
             return Ok(None);
         };
@@ -474,9 +486,6 @@ impl EventStore {
                 &self.dir,
                 entry.block_hash,
             )?);
-            if self.meta.version == 2 {
-                super::display_journal::restore_metadata(&self.dir, entry.block_hash, events)?;
-            }
         }
         if events.as_ref().is_some_and(|events| {
             events
@@ -682,11 +691,11 @@ mod tests {
         BlockHash::from_internal_bytes(bytes)
     }
 
-    fn script(tag: u8) -> ScriptBytes {
-        ScriptBytes::new(vec![0x76, 0xa9, 0x14, tag])
+    fn script(tag: u8) -> LookupKey {
+        LookupKey::Legacy(ScriptBytes::new(vec![0x76, 0xa9, 0x14, tag]))
     }
 
-    fn receive(height: u32, tag: u8) -> (ScriptBytes, TransparentEvent) {
+    fn receive(height: u32, tag: u8) -> (LookupKey, TransparentEvent) {
         (
             script(tag),
             TransparentEvent::Receive(ReceiveEvent {
@@ -697,11 +706,12 @@ mod tests {
                 output_index: 0,
                 value: 1_000,
                 coinbase: false,
+                pq: false,
             }),
         )
     }
 
-    fn spend(height: u32, tag: u8) -> (ScriptBytes, TransparentEvent) {
+    fn spend(height: u32, tag: u8) -> (LookupKey, TransparentEvent) {
         (
             script(tag),
             TransparentEvent::Spend(SpendEvent {
@@ -712,6 +722,7 @@ mod tests {
                 input_index: 0,
                 spent_txid: Txid([tag; 32]),
                 spent_output_index: 0,
+                pq: false,
             }),
         )
     }
@@ -975,69 +986,51 @@ mod tests {
             .exists());
     }
 
-    /// Fixed old bytes, rather than a new-writer/new-reader round trip, prove compatibility.
+    /// Mixed legacy and PQ events round-trip through v4 journals, while
+    /// mismatched key kinds and event PQ flags are rejected cleanly.
     #[test]
-    fn a_fixed_version_two_journal_can_append_and_restart_without_conversion() {
+    fn pq_and_legacy_events_round_trip_and_reject_mismatched_pq_flag() {
         let dir = tempfile::tempdir().unwrap();
-        let old = receive(100, 1);
-        let mut bytes = (old.0.as_slice().len() as u16).to_le_bytes().to_vec();
-        bytes.extend_from_slice(old.0.as_slice());
-        bytes.extend_from_slice(&old.1.to_legacy_bytes());
-        let mut block = hash(START).internal_bytes().to_vec();
-        block.extend_from_slice(&0u64.to_le_bytes());
-        block.extend_from_slice(&1u64.to_le_bytes());
-        std::fs::write(
-            dir.path().join("meta.json"),
-            serde_json::to_vec(&Meta {
-                version: 2,
-                genesis_hash: GENESIS.into(),
-                start_height: START,
-            })
-            .unwrap(),
-        )
-        .unwrap();
-        std::fs::write(dir.path().join("events.bin"), &bytes).unwrap();
-        std::fs::write(dir.path().join("blocks.bin"), &block).unwrap();
-        let checkpoint = [bytes.len() as u64, block.len() as u64]
-            .into_iter()
-            .flat_map(u64::to_le_bytes)
-            .collect::<Vec<_>>();
-        std::fs::write(dir.path().join("checkpoint.bin"), checkpoint).unwrap();
-        let metadata = std::fs::read(dir.path().join("meta.json")).unwrap();
-        let mut writer = EventStore::open(dir.path(), GENESIS, START).unwrap();
-        assert_eq!(writer.events_at(START).unwrap().unwrap(), vec![old.clone()]);
-        writer
-            .append_block(
-                START + 1,
-                hash(START + 1),
-                &[receive((START + 1) as u32, 2)],
-            )
-            .unwrap();
-        writer.commit().unwrap();
-        drop(writer);
-        assert_eq!(
-            std::fs::read(dir.path().join("meta.json")).unwrap(),
-            metadata
+        let pq_key = LookupKey::pq(0x00, 0x01, [0x42; 32]);
+        let pq_receive = (
+            pq_key.clone(),
+            TransparentEvent::Receive(ReceiveEvent {
+                metadata: None,
+                height: START as u32,
+                txid: Txid([0xaa; 32]),
+                transaction_index: 0,
+                output_index: 0,
+                value: 2_000,
+                coinbase: false,
+                pq: true,
+            }),
         );
-        assert!(std::fs::read(dir.path().join("events.bin"))
-            .unwrap()
-            .starts_with(&bytes));
+        let pq_spend = (
+            pq_key.clone(),
+            TransparentEvent::Spend(SpendEvent {
+                metadata: None,
+                height: START as u32,
+                spending_txid: Txid([0xbb; 32]),
+                transaction_index: 1,
+                input_index: 0,
+                spent_txid: Txid([0xaa; 32]),
+                spent_output_index: 0,
+                pq: true,
+            }),
+        );
+        let block = vec![receive(START as u32, 1), pq_receive, pq_spend];
+        {
+            let mut store = store(dir.path());
+            assert_eq!(store.version(), STORE_VERSION);
+            // Mismatched PQ flag against lookup key is refused.
+            let bad = (pq_key, receive(START as u32, 9).1);
+            assert!(store.append_block(START, hash(START), &[bad]).is_err());
+            store.append_block(START, hash(START), &block).unwrap();
+            store.commit().unwrap();
+        }
         let reader = EventStore::open_existing(dir.path()).unwrap();
-        assert_eq!(reader.version(), 2);
-        assert_eq!(reader.events_at(START).unwrap().unwrap(), vec![old]);
-        assert_eq!(
-            reader.events_at(START + 1).unwrap().unwrap(),
-            vec![receive((START + 1) as u32, 2)]
-        );
-        let (mut snapshot, offset) = reader.snapshot_suffix(START, dir.path()).unwrap();
-        let entry = reader.block_at(START).unwrap();
-        assert_eq!(offset, 0);
-        assert_eq!(
-            read_event_record_version(&mut snapshot, entry, bytes.len() as u64, 2)
-                .unwrap()
-                .unwrap(),
-            reader.events_at(START).unwrap().unwrap()
-        );
+        assert_eq!(reader.version(), STORE_VERSION);
+        assert_eq!(reader.events_at(START).unwrap(), Some(block));
     }
 
     /// A version-1 production journal must survive a restart of this binary.
@@ -1208,7 +1201,7 @@ pub fn read_event_record(
     file: &mut File,
     entry: BlockEntry,
     end: u64,
-) -> Result<Option<Vec<(ScriptBytes, TransparentEvent)>>, EventStoreError> {
+) -> Result<Option<Vec<(LookupKey, TransparentEvent)>>, EventStoreError> {
     read_event_record_version(file, entry, end, STORE_VERSION)
 }
 
@@ -1217,8 +1210,8 @@ pub fn read_event_record_version(
     entry: BlockEntry,
     end: u64,
     version: u16,
-) -> Result<Option<Vec<(ScriptBytes, TransparentEvent)>>, EventStoreError> {
-    if !matches!(version, 2 | STORE_VERSION) {
+) -> Result<Option<Vec<(LookupKey, TransparentEvent)>>, EventStoreError> {
+    if version != STORE_VERSION {
         return Err(EventStoreError::Invariant(
             "unsupported journal snapshot version".into(),
         ));
@@ -1229,7 +1222,7 @@ pub fn read_event_record_version(
         ));
     }
     let available = end - entry.offset;
-    if entry.event_count > available / (EVENT_BYTES as u64 + 2) {
+    if entry.event_count > available / (EVENT_BYTES as u64 + 5) {
         return Err(EventStoreError::Invariant(
             "event count exceeds journal extent".into(),
         ));
@@ -1238,32 +1231,47 @@ pub fn read_event_record_version(
     let mut reader = std::io::BufReader::new(file).take(available);
     let mut events = Vec::with_capacity(entry.event_count as usize);
     for _ in 0..entry.event_count {
+        let mut kind = [0u8; 1];
+        reader.read_exact(&mut kind)?;
         let mut length = [0u8; 2];
         reader.read_exact(&mut length)?;
         let length = u16::from_le_bytes(length) as usize;
         if length > MAX_SCRIPT_BYTES {
             return Err(EventStoreError::Invariant(format!(
-                "stored script claims {length} bytes"
+                "stored lookup key claims {length} bytes"
             )));
         }
-        let mut script = vec![0u8; length];
-        reader.read_exact(&mut script)?;
-        let event_length = if version == STORE_VERSION {
-            let mut length = [0; 2];
-            reader.read_exact(&mut length)?;
-            usize::from(u16::from_le_bytes(length))
-        } else {
-            EVENT_BYTES
+        let mut raw_key = vec![0u8; length];
+        reader.read_exact(&mut raw_key)?;
+        let key = match kind[0] {
+            KEY_KIND_LEGACY => LookupKey::Legacy(ScriptBytes::new(raw_key)),
+            KEY_KIND_PQ => {
+                let bytes: [u8; PQ_LOOKUP_KEY_BYTES] = raw_key.try_into().map_err(|_| {
+                    EventStoreError::Invariant("stored PQ lookup key is not 34 bytes".into())
+                })?;
+                LookupKey::Pq(PqLookupKey::from_bytes(bytes))
+            }
+            other => {
+                return Err(EventStoreError::Invariant(format!(
+                    "unknown stored lookup key kind {other}"
+                )));
+            }
         };
+        let mut event_len_bytes = [0u8; 2];
+        reader.read_exact(&mut event_len_bytes)?;
+        let event_length = usize::from(u16::from_le_bytes(event_len_bytes));
         if !(EVENT_BYTES..=MAX_EVENT_BYTES).contains(&event_length) {
             return Err(EventStoreError::Invariant("invalid event length".into()));
         }
-        let mut event = vec![0u8; event_length];
-        reader.read_exact(&mut event)?;
-        events.push((
-            ScriptBytes::new(script),
-            TransparentEvent::from_bytes(&event)?,
-        ));
+        let mut event_bytes = vec![0u8; event_length];
+        reader.read_exact(&mut event_bytes)?;
+        let event = TransparentEvent::from_bytes(&event_bytes)?;
+        if key.is_pq() != event.is_pq() {
+            return Err(EventStoreError::Invariant(
+                "stored lookup key kind disagrees with event PQ flag".into(),
+            ));
+        }
+        events.push((key, event));
     }
     if reader.limit() != 0 {
         return Err(EventStoreError::Invariant(

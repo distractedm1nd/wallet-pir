@@ -53,6 +53,7 @@ fn events(start: u64, end: u64) -> Vec<(ScriptBytes, TransparentEvent)> {
                     output_index: 0,
                     value: 1_000 + height,
                     coinbase: false,
+                    pq: false,
                 }),
             )
         })

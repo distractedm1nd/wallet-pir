@@ -439,6 +439,7 @@ async fn a_replaced_tail_rewinds_pending_events_without_completed_coverage() {
             output_index: 0,
             value: 17,
             coinbase: false,
+            pq: false,
         }),
     ));
     let new_dir = tempfile::tempdir().unwrap();
@@ -533,6 +534,7 @@ async fn an_exact_common_ancestor_inside_a_shard_survives_a_real_fork() {
             output_index: 0,
             value: 71,
             coinbase: false,
+            pq: false,
         }),
     ));
     let new_dir = tempfile::tempdir().unwrap();

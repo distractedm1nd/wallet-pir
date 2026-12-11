@@ -1,5 +1,5 @@
 {
- "schema": "transparent-shard-v12",
+ "schema": "transparent-shard-v13",
  "source": "/srv/transparent-activity/full-v12/publications/candidate-3515909-0000000000539aaf51b403706aef42dcb3bfc075e4dbd9c4fb67f5562fab9795-1791861085559280739",
  "created_utc": "2026-10-13T03:11:48.381041+00:00",
  "source_map_sha256": "004b76c4874e2ad19b1b26455e1393c0298bd639af1c7c2706ba3b82c94c73b2",

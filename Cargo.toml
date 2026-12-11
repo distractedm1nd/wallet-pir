@@ -74,12 +74,12 @@ zakura-sinsemilla = { git = "https://github.com/zakura-core/common.git", rev = "
 zakura-transparent = { git = "https://github.com/zakura-core/common.git", rev = "38ce631413d609bbd5878c7c848d622db301ddf2" }
 zakura-udon = { git = "https://github.com/zakura-core/common.git", rev = "38ce631413d609bbd5878c7c848d622db301ddf2" }
 zakura-zcash-script = { git = "https://github.com/zakura-core/common.git", rev = "38ce631413d609bbd5878c7c848d622db301ddf2" }
-zakura-pir-protocol = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "3277adfcf587b73cd1184030dc5f19deb48d8c12" }
-zakura-pir-publisher = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "3277adfcf587b73cd1184030dc5f19deb48d8c12" }
-zakura-pir-query-server = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "3277adfcf587b73cd1184030dc5f19deb48d8c12" }
-zakura-pir-server-core = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "3277adfcf587b73cd1184030dc5f19deb48d8c12" }
-zakura-pir-client = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "3277adfcf587b73cd1184030dc5f19deb48d8c12" }
-zakura-filters = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "3277adfcf587b73cd1184030dc5f19deb48d8c12" }
+zakura-pir-protocol = { git = "https://github.com/zcashlabs/wallet-libraries.git", rev = "691e694413ed139d43a8ad6570a901d510bcd5b5" }
+zakura-pir-publisher = { git = "https://github.com/zcashlabs/wallet-libraries.git", rev = "691e694413ed139d43a8ad6570a901d510bcd5b5" }
+zakura-pir-query-server = { git = "https://github.com/zcashlabs/wallet-libraries.git", rev = "691e694413ed139d43a8ad6570a901d510bcd5b5" }
+zakura-pir-server-core = { git = "https://github.com/zcashlabs/wallet-libraries.git", rev = "691e694413ed139d43a8ad6570a901d510bcd5b5" }
+zakura-pir-client = { git = "https://github.com/zcashlabs/wallet-libraries.git", rev = "691e694413ed139d43a8ad6570a901d510bcd5b5" }
+zakura-filters = { git = "https://github.com/zcashlabs/wallet-libraries.git", rev = "691e694413ed139d43a8ad6570a901d510bcd5b5" }
 
 # spiral-rs's Barrett reduction is intentionally wrapping: `barrett_raw_u128`
 # computes `zy * cr1 + tmp3 + carry` and relies on it wrapping modulo 2^64. That

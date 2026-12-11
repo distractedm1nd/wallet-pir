@@ -110,17 +110,20 @@ fn reservoir(
     let mut picked: Vec<Vec<u8>> = Vec::new();
     let mut count = 0u64;
     for height in from..=through {
-        for (script, _) in store.events_at(height)?.unwrap_or_default() {
-            if script.as_slice().len() > 40 || !seen.insert(script.as_slice().to_vec()) {
+        for (key, _) in store.events_at(height)?.unwrap_or_default() {
+            let Some(table_key) = key.to_table_key() else {
+                continue;
+            };
+            if table_key.len() > 40 || !seen.insert(table_key.as_ref().to_vec()) {
                 continue;
             }
             count += 1;
             if picked.len() < want {
-                picked.push(script.as_slice().to_vec());
+                picked.push(table_key.into_owned());
             } else {
                 let slot = lcg.below(count);
                 if (slot as usize) < want {
-                    picked[slot as usize] = script.as_slice().to_vec();
+                    picked[slot as usize] = table_key.into_owned();
                 }
             }
         }
@@ -132,11 +135,14 @@ fn reservoir(
 fn counts(store: &EventStore, from: u64, through: u64) -> Result<HashMap<Vec<u8>, u64>, BoxError> {
     let mut counts: HashMap<Vec<u8>, u64> = HashMap::new();
     for height in from..=through {
-        for (script, _) in store.events_at(height)?.unwrap_or_default() {
-            if script.as_slice().len() > 40 {
+        for (key, _) in store.events_at(height)?.unwrap_or_default() {
+            let Some(table_key) = key.to_table_key() else {
+                continue;
+            };
+            if table_key.len() > 40 {
                 continue;
             }
-            *counts.entry(script.as_slice().to_vec()).or_default() += 1;
+            *counts.entry(table_key.into_owned()).or_default() += 1;
         }
     }
     Ok(counts)
@@ -258,12 +264,14 @@ fn main() -> Result<(), BoxError> {
     let mut activity: HashMap<Vec<u8>, Activity> = HashMap::new();
     let started = std::time::Instant::now();
     for height in start..=anchor {
-        for (script, event) in store.events_at(height)?.unwrap_or_default() {
-            let key = script.as_slice();
-            if !candidates.contains(key) {
+        for (key, event) in store.events_at(height)?.unwrap_or_default() {
+            let Some(table_key) = key.to_table_key() else {
+                continue;
+            };
+            if !candidates.contains(table_key.as_ref()) {
                 continue;
             }
-            let entry = activity.entry(key.to_vec()).or_default();
+            let entry = activity.entry(table_key.into_owned()).or_default();
             entry.first.get_or_insert(height);
             entry.last = Some(height);
             entry.events.push(event);

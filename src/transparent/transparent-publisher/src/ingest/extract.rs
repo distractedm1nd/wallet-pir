@@ -27,7 +27,7 @@ use zakura_pir_publisher::transparent::filter as transparent_filter;
 use transparent_events::{
     FeeState, ReceiveEvent, SpendEvent, TransactionMetadata, TransparentEvent, Txid,
 };
-use transparent_filter::ScriptBytes;
+use transparent_filter::{LookupKey, ScriptBytes};
 use transparent_shard::txid::DisplayOutput;
 use transparent_shard::txid_v1::TransparentDisplayRecord;
 use transparent_shard::txid_v2x::{DisplayInput, TransparentDisplayRecordV2x};
@@ -67,13 +67,17 @@ fn pq_display_output_payload(output: &PqOutput) -> Vec<u8> {
     payload
 }
 
-/// One event, paired with the exact raw script it is indexed under.
+/// One event, paired with the exact lookup key it is indexed under.
 ///
-/// The pairing is the whole point: a spend is indexed under the script of the
+/// Legacy outputs/spends are keyed by their raw locking script (`LookupKey::Legacy`);
+/// post-quantum transparent outputs/spends are keyed by their 34-byte
+/// `format || scheme || commitment` lookup key (`LookupKey::Pq`).
+///
+/// The pairing is the whole point: a spend is indexed under the key of the
 /// output it *consumes*, which is nowhere in the spending input and has to be
 /// resolved. Keeping the two together means no later stage can re-derive the
 /// key and get it wrong.
-pub type IndexedEvent = (ScriptBytes, TransparentEvent);
+pub type IndexedEvent = (LookupKey, TransparentEvent);
 
 /// Every indexed event in one block.
 ///
@@ -203,7 +207,7 @@ pub fn index(
                 continue;
             }
             events.push((
-                script,
+                LookupKey::Legacy(script),
                 TransparentEvent::Receive(ReceiveEvent {
                     metadata: Some(metadata),
                     height,
@@ -212,6 +216,26 @@ pub fn index(
                     output_index: output_index as u32,
                     value: output.value,
                     coinbase,
+                    pq: false,
+                }),
+            ));
+        }
+        // Post-quantum transparent outputs (ZIP 248 v7 Bundle Type 2 / Type 4).
+        // Each PQ output shares the transparent outpoint index space right after
+        // legacy outputs (`output.outpoint_index == legacy_out_count + j`).
+        for output in &transaction.pq_outputs {
+            let key = LookupKey::pq(output.format, output.scheme, output.commitment);
+            events.push((
+                key,
+                TransparentEvent::Receive(ReceiveEvent {
+                    metadata: Some(metadata),
+                    height,
+                    txid,
+                    transaction_index,
+                    output_index: output.outpoint_index,
+                    value: output.value,
+                    coinbase,
+                    pq: true,
                 }),
             ));
         }
@@ -227,7 +251,7 @@ pub fn index(
                 continue;
             }
             events.push((
-                script,
+                LookupKey::Legacy(script),
                 TransparentEvent::Spend(SpendEvent {
                     metadata: Some(metadata),
                     height,
@@ -236,6 +260,31 @@ pub fn index(
                     input_index: input.input_index,
                     spent_txid: Txid(input.prevout_txid),
                     spent_output_index: input.prevout_index,
+                    pq: false,
+                }),
+            ));
+        }
+        // Post-quantum transparent spends (ZIP 248 v7 Bundle Type 4).
+        // Indexed right after legacy inputs so mixed legacy+PQ spends have unique
+        // `(spending_txid, input_index)` keys matching `DisplayRecord.inputs`.
+        let legacy_input_count = transaction.inputs.len() as u32;
+        for input in &transaction.pq_inputs {
+            let key = LookupKey::pq(
+                input.spent.format,
+                input.spent.scheme,
+                input.spent.commitment,
+            );
+            events.push((
+                key,
+                TransparentEvent::Spend(SpendEvent {
+                    metadata: Some(metadata),
+                    height,
+                    spending_txid: txid,
+                    transaction_index,
+                    input_index: legacy_input_count + input.pq_input_index,
+                    spent_txid: Txid(input.prevout_txid),
+                    spent_output_index: input.prevout_index,
+                    pq: true,
                 }),
             ));
         }
@@ -273,12 +322,12 @@ pub fn extract_events(
 pub fn extract_elements(
     block: &FetchedBlock,
     previous: &mut impl PreviousOutputs,
-) -> Result<Vec<ScriptBytes>, ExtractError> {
-    // The height does not affect which scripts appear, and this projection
+) -> Result<Vec<LookupKey>, ExtractError> {
+    // The height does not affect which keys appear, and this projection
     // discards the events anyway, so any value serves.
-    let mut elements: Vec<ScriptBytes> = extract_events(block, previous, 0)?
+    let mut elements: Vec<LookupKey> = extract_events(block, previous, 0)?
         .into_iter()
-        .map(|(script, _)| script)
+        .map(|(key, _)| key)
         .collect();
     elements.sort();
     elements.dedup();
@@ -374,7 +423,7 @@ mod tests {
         extract_elements(&block_of(transactions), previous)
             .expect("extract")
             .into_iter()
-            .map(|script| script.0)
+            .map(|key| key.raw_bytes().to_vec())
             .collect()
     }
 
@@ -649,7 +698,7 @@ mod tests {
         let events = events_of(&transactions, &mut previous.clone());
         let mut from_events: Vec<Vec<u8>> = events
             .iter()
-            .map(|(script, _)| script.as_slice().to_vec())
+            .map(|(key, _)| key.raw_bytes().to_vec())
             .collect();
         from_events.sort();
         from_events.dedup();
@@ -682,8 +731,8 @@ mod tests {
             .filter(|(_, event)| matches!(event, TransparentEvent::Spend(_)))
             .collect();
         assert_eq!(spends.len(), 1);
-        let (script, event) = spends[0];
-        assert_eq!(script.as_slice(), p2pkh(7).as_slice());
+        let (key, event) = spends[0];
+        assert_eq!(key.raw_bytes(), p2pkh(7).as_slice());
         match event {
             TransparentEvent::Spend(spend) => {
                 assert_eq!(spend.spent_txid, Txid([9; 32]));
@@ -926,23 +975,60 @@ mod tests {
         assert_eq!(nsm_entry.fee, 1_000, "NSM burn must not be counted as fee");
         assert!(nsm_entry.shielded_components);
 
-        // Route the extracted block with PQ outputs, PQ-only spends, and mixed
-        // legacy+PQ spends through the real display journal write and read paths
-        // so display/spend cross-validation is verified end-to-end.
-        let journal = tempfile::tempdir().unwrap();
-        let mut store = super::super::events::EventStore::open(
-            journal.path(),
-            transparent_filter::MAINNET_GENESIS_DISPLAY,
-            100,
-        )
-        .unwrap();
-        let block_hash = transparent_filter::BlockHash::from_internal_bytes([0x42; 32]);
+        // Verify PQ receives & spends are emitted under LookupKey::Pq with FLAG_PQ
+        // and pass display-journal v4 validation + v13 shard publication!
+        let key_a = LookupKey::pq(transparent_filter::PQ_LOOKUP_KEY_FORMAT_V0, 0x01, pq_a);
+        let key_b = LookupKey::pq(transparent_filter::PQ_LOOKUP_KEY_FORMAT_V0, 0x01, pq_b);
+        let pq_receives: Vec<_> = extracted
+            .events
+            .iter()
+            .filter(|(k, e)| k.is_pq() && matches!(e, TransparentEvent::Receive(r) if r.pq))
+            .collect();
+        let pq_spends: Vec<_> = extracted
+            .events
+            .iter()
+            .filter(|(k, e)| k.is_pq() && matches!(e, TransparentEvent::Spend(s) if s.pq))
+            .collect();
+        assert_eq!(pq_receives.len(), 2);
+        assert_eq!(pq_receives[0].0, key_a);
+        assert!(matches!(
+            pq_receives[0].1,
+            TransparentEvent::Receive(r) if r.coinbase && r.output_index == 1 && r.value == 40_000 && r.pq
+        ));
+        assert_eq!(pq_receives[1].0, key_b);
+        assert!(matches!(
+            pq_receives[1].1,
+            TransparentEvent::Receive(r) if !r.coinbase && r.output_index == 0 && r.value == 49_000 && r.pq
+        ));
+        assert_eq!(pq_spends.len(), 2);
+        assert_eq!(pq_spends[0].0, key_a);
+        assert!(matches!(
+            pq_spends[0].1,
+            TransparentEvent::Spend(s) if s.input_index == 0 && s.spent_output_index == 1 && s.pq
+        ));
+        // Mixed legacy+PQ spend: legacy input is index 0, PQ input is index 1!
+        assert_eq!(pq_spends[1].0, key_b);
+        assert!(matches!(
+            pq_spends[1].1,
+            TransparentEvent::Spend(s) if s.input_index == 1 && s.spent_output_index == 0 && s.pq
+        ));
+
+        // Append extracted PQ+legacy block + display records to EventStore v4 and
+        // publish a real transparent-shard-v13 shard, verifying no legacy/PQ collision.
+        let temp = tempfile::tempdir().unwrap();
+        let journal_dir = temp.path().join("journal");
+        let pub_dir = temp.path().join("pub");
+        let genesis = transparent_filter::MAINNET_GENESIS_DISPLAY;
+        let mut store =
+            transparent_shared::journal::events::EventStore::open(&journal_dir, genesis, 100)
+                .unwrap();
+        let block_hash = transparent_filter::BlockHash::from_internal_bytes([0x10; 32]);
         store
             .append_block_with_display(100, block_hash, &extracted.events, &extracted.display)
             .unwrap();
         store.commit().unwrap();
         assert_eq!(
-            super::super::display_journal::read_sources(journal.path(), block_hash).unwrap(),
+            super::super::display_journal::read_sources(&journal_dir, block_hash).unwrap(),
             extracted.display
         );
         let expected_entries: Vec<_> = extracted
@@ -1002,9 +1088,66 @@ mod tests {
                 .multiple_source_scripts
         );
 
-        // History/event extraction also succeeds for transparent-only ZIP 233 NSM burns
-        // with the exact Bundle Type 5 fee (display-v2x still needs wallet-libraries'
-        // txid_v2x check relaxed from `outputs + fee == inputs` to `<= inputs`).
+        let options = crate::history::publication::PublishOptions {
+            data_dir: journal_dir,
+            previous: None,
+            output: pub_dir.clone(),
+            recent_geometry: "decoupled-2k-8k".into(),
+            archive_geometry: None,
+            recent_from: None,
+            zakura_rpc_url: String::new(),
+            zakura_cookie: std::path::PathBuf::new(),
+            through: None,
+            record: None,
+            source_sha: None,
+            directory_choice: crate::history::publication::DirectoryChoice::Off,
+            range_profile: transparent_filter::RANGE_PROFILE.to_string(),
+        };
+        let parent_hash = transparent_filter::BlockHash::from_internal_bytes([0x0f; 32]);
+        let map = crate::history::publication::publish(&options, &store, parent_hash).unwrap();
+        assert_eq!(map.shards.len(), 1);
+        let shard = &map.shards[0];
+        let manifest_bytes =
+            std::fs::read(pub_dir.join(&shard.manifest_digest).join("manifest.json")).unwrap();
+        let manifest: transparent_shard::manifest::ShardManifest =
+            serde_json::from_slice(&manifest_bytes).unwrap();
+        assert_eq!(manifest.schema, "transparent-shard-v13");
+
+        // Verify the published GCS filter matches key_a and key_b without matching an
+        // attacker's crafted 34-byte legacy script equal to key_a's raw bytes.
+        let filter_bytes =
+            std::fs::read(pub_dir.join(&shard.manifest_digest).join("filter.bin")).unwrap();
+        let shard_key = transparent_filter::ShardKey::derive(
+            &map.profile,
+            transparent_filter::BlockHash::from_display_hex(genesis).unwrap(),
+            shard.shard_id,
+            shard.start_height,
+            shard.end_height,
+            transparent_filter::BlockHash::from_display_hex(&shard.terminal_block_hash).unwrap(),
+        );
+        let profile = transparent_filter::range_profile(&map.profile).unwrap();
+        let validated = transparent_filter::validate_range_filter(
+            &filter_bytes,
+            transparent_filter::FilterLimits::default(),
+            profile,
+        )
+        .unwrap();
+        let crafted_legacy = LookupKey::Legacy(ScriptBytes::new(key_a.raw_bytes().to_vec()));
+        let hits = transparent_filter::match_range_keys(
+            &validated,
+            shard_key,
+            &[key_a, key_b, crafted_legacy],
+        )
+        .unwrap();
+        assert!(hits.contains(&0), "key_a must match published shard filter");
+        assert!(hits.contains(&1), "key_b must match published shard filter");
+        assert!(
+            !hits.contains(&2),
+            "crafted 34-byte legacy script must NOT match key_a's PQ filter entry"
+        );
+
+        // Both history/event extraction and display-v2x extraction succeed for
+        // transparent-only ZIP 233 NSM burns with the exact Bundle Type 5 fee.
         let nsm_cb = chain::v7_coinbase(101, &[(50_000, &p2pkh(1))], &[]);
         let transparent_nsm = chain::V7Tx {
             inputs: vec![chain::spend(&nsm_cb, 0)],
@@ -1015,12 +1158,16 @@ mod tests {
         }
         .build();
         let nsm_block = block_of(&[nsm_cb, transparent_nsm]);
-        let events = extract_events(&nsm_block, &mut previous, 101).unwrap();
-        let spend_meta = events
+        let nsm_extracted = extract_block(&nsm_block, &mut previous, 101).unwrap();
+        let spend_meta = nsm_extracted
+            .events
             .iter()
             .find_map(|(_, e)| matches!(e, TransparentEvent::Spend(_)).then(|| e.metadata()))
             .flatten()
             .unwrap();
         assert_eq!(spend_meta.fee, FeeState::Exact(1_000));
+        let nsm_only_entry = nsm_extracted.display[1].display_record().unwrap().entry;
+        assert_eq!(nsm_only_entry.fee, 1_000);
+        assert!(!nsm_only_entry.shielded_components);
     }
 }

@@ -78,10 +78,13 @@ fn main() -> Result<(), BoxError> {
     let mut history: HashMap<Vec<u8>, Vec<TransparentEvent>> = HashMap::new();
     let started = std::time::Instant::now();
     for height in start..=anchor {
-        for (script, event) in store.events_at(height)?.unwrap_or_default() {
-            if wanted.contains(script.as_slice()) {
+        for (key, event) in store.events_at(height)?.unwrap_or_default() {
+            let Some(table_key) = key.to_table_key() else {
+                continue;
+            };
+            if wanted.contains(table_key.as_ref()) {
                 history
-                    .entry(script.as_slice().to_vec())
+                    .entry(table_key.into_owned())
                     .or_default()
                     .push(event);
             }

@@ -35,7 +35,7 @@ def fixture(tables=None):
     tables = tables if tables is not None else [
         table(0, 'decoupled-32k-32k', 'directory'), table(1, 'decoupled-32k-32k', 'pages-0'),
         table(3, 'decoupled-2k-8k', 'directory'), table(2, 'decoupled-2k-8k', 'pages-0')]
-    return {'schema': 'transparent-shard-v12', 'tables': tables}
+    return {'schema': 'transparent-shard-v13', 'tables': tables}
 
 
 def encode(value):

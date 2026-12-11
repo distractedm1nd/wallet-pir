@@ -125,7 +125,11 @@ fn script(text: &str, copy: u32) -> ScriptBytes {
     ScriptBytes::new(bytes)
 }
 
-fn block_events(block: &Block, height: u64, copy: u32) -> Vec<(ScriptBytes, TransparentEvent)> {
+fn block_events(
+    block: &Block,
+    height: u64,
+    copy: u32,
+) -> Vec<(transparent_filter::LookupKey, TransparentEvent)> {
     let mut events = Vec::new();
     for tx in &block.transactions {
         let coinbase = tx.index == 0;
@@ -158,7 +162,7 @@ fn block_events(block: &Block, height: u64, copy: u32) -> Vec<(ScriptBytes, Tran
                 continue;
             }
             events.push((
-                script,
+                transparent_filter::LookupKey::Legacy(script),
                 TransparentEvent::Receive(ReceiveEvent {
                     metadata: Some(metadata),
                     height: height as u32,
@@ -167,6 +171,7 @@ fn block_events(block: &Block, height: u64, copy: u32) -> Vec<(ScriptBytes, Tran
                     output_index: output.n,
                     value: output.value_zat,
                     coinbase,
+                    pq: false,
                 }),
             ));
         }
@@ -179,7 +184,7 @@ fn block_events(block: &Block, height: u64, copy: u32) -> Vec<(ScriptBytes, Tran
                 continue;
             }
             events.push((
-                script,
+                transparent_filter::LookupKey::Legacy(script),
                 TransparentEvent::Spend(SpendEvent {
                     metadata: Some(metadata),
                     height: height as u32,
@@ -188,6 +193,7 @@ fn block_events(block: &Block, height: u64, copy: u32) -> Vec<(ScriptBytes, Tran
                     input_index: index as u32,
                     spent_txid: txid(&input.txid, copy),
                     spent_output_index: input.n,
+                    pq: false,
                 }),
             ));
         }

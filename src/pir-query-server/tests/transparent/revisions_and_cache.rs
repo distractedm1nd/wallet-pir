@@ -92,6 +92,7 @@ fn events_through(last: u64) -> Vec<(ScriptBytes, TransparentEvent)> {
                     output_index: 0,
                     value: 1_000 + i,
                     coinbase: false,
+                    pq: false,
                 }),
             )
         })

@@ -19,7 +19,7 @@ use transparent_shared::{
 use zakura_pir_protocol::transparent::events::{
     FeeState, ReceiveEvent, TransactionMetadata, TransparentEvent, Txid,
 };
-use zakura_pir_publisher::transparent::filter::{BlockHash, ScriptBytes, RANGE_PROFILE};
+use zakura_pir_publisher::transparent::filter::{BlockHash, LookupKey, ScriptBytes, RANGE_PROFILE};
 
 fn journal(path: &Path) -> EventStore {
     let mut journal = EventStore::open(path, &"00".repeat(32), 0).unwrap();
@@ -36,12 +36,16 @@ fn journal(path: &Path) -> EventStore {
             output_index: 0,
             value: 100,
             coinbase: false,
+            pq: false,
         });
         journal
             .append_block(
                 u64::from(height),
                 BlockHash::from_internal_bytes([height as u8 + 1; 32]),
-                &[(ScriptBytes::new(vec![0x51, height as u8]), event)],
+                &[(
+                    LookupKey::Legacy(ScriptBytes::new(vec![0x51, height as u8])),
+                    event,
+                )],
             )
             .unwrap();
     }

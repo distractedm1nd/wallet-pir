@@ -45,7 +45,7 @@ MAP, NEXT_MAP = 'ab' * 32, 'ac' * 32
 def assignment(map_sha256):
     """A native assignment in declaration order, so its canonical bytes are `json.dumps` compact."""
     return {'schema': 'transparent-assignment-v1',
-            'set': {'shard_schema': 'transparent-shard-v12', 'map_sha256': map_sha256, 'network': 'main',
+            'set': {'shard_schema': 'transparent-shard-v13', 'map_sha256': map_sha256, 'network': 'main',
                     'genesis_hash': '00' * 32, 'shards': 3, 'start_height': 419200,
                     'covered_through': 3100000 + (map_sha256 == NEXT_MAP), 'recent_from_shard': 2},
             'generated_by': {'tool': 'shard-assign', 'source_sha': 'fb90519b', 'generated_at': '2026-10-16T00:00:00Z'},

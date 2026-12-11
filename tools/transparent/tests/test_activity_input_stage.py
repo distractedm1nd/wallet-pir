@@ -480,7 +480,7 @@ class ServiceInputs(unittest.TestCase):
         for name in ('directory','pages-0','pages-1'):(shard/(name+'.0.bin')).write_bytes(table)
         segment={'rows':1,'row_bytes':4096,'sha256':hashlib.sha256(table).hexdigest()}
         child=lambda index,sealed:{'index':index,'sealed':sealed,'page_segments':[segment]}
-        (shard/'manifest.json').write_text(json.dumps({'schema':'transparent-shard-v12',
+        (shard/'manifest.json').write_text(json.dumps({'schema':'transparent-shard-v13',
             'directory_segments':[segment],'page_children':[child(0,True),child(1,False),
             {'index':2,'sealed':True,'page_segments':[]}]}))
         (self.output/'shards.json').write_text(json.dumps({'shards':[{'shard_id':0,'manifest_digest':'c'*64,

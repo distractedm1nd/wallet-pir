@@ -4,7 +4,7 @@ This describes the system as it exists in this repository's source. [Status](sta
 records what is published and live, [deployment](deployment.md) owns the accepted
 operating targets, and the [contract](contract.md) defines the completeness, privacy
 and failure requirements all of it serves. Source establishes implementation and never establishes a deployment. The source
-history schema is `transparent-shard-v12`; the [October 13 retirement
+history schema is `transparent-shard-v13`; the [October 13 retirement
 record](../../evidence/transparent/v1-sunset-2026-10-13/README.md) records v2 history/display serving
 and the journal handover. The older v10 [cutover](https://github.com/valargroup/wallet-pir/blob/c00c2101e85fb9518ef8509f4478ed097ce49814/evidence/transparent/v10-cutover-2026-09-28/README.md)
 and [compact-layout analysis](https://github.com/valargroup/wallet-pir/blob/c00c2101e85fb9518ef8509f4478ed097ce49814/evidence/transparent/compact-layout-2026-09-28/README.md) are
@@ -12,10 +12,14 @@ historical inputs. Shared operating procedures are in the [fleet guide](../opera
 
 ## Data and recovery
 
-The service indexes confirmed receive and spend events under exact raw locking scripts.
-Spend extraction resolves each consumed previous output to its script. The wallet
-reconstructs a ledger, applies its own confirmation and spendability policy, and accepts
-its chain anchor independently of shielded scanning.
+The service indexes confirmed receive and spend events under exact raw locking scripts
+(legacy transparent) and domain-separated 34-byte lookup keys (`format || scheme || commitment`,
+encoded in table/filter space as `0x6a || key34`) for NU8 post-quantum transparent outputs and
+spends. Legacy and PQ keys use separate salted tag domains (`SCRIPT_TAG_DOMAIN` vs.
+`PQ_KEY_TAG_DOMAIN`) and carry `FLAG_PQ` (`0x40`) on PQ events so crafted 34-byte legacy scripts
+cannot collide with PQ keys. Spend extraction resolves each consumed previous output to its
+script or PQ key. The wallet reconstructs a ledger, applies its own confirmation and spendability
+policy, and accepts its chain anchor independently of shielded scanning.
 
 A private table indexes scripts of at most 40 bytes, which covers the profile's supported
 classes. The public filter still carries every element a block yields, so a longer script
@@ -159,7 +163,7 @@ the number of scripts a wallet tests, not against block downloads as in BIP 158.
 
 ## Identity and geometry
 
-The source schema is `transparent-shard-v12` ([design](decoupled-pages-design.md)). Both
+The source schema is `transparent-shard-v13` ([design](decoupled-pages-design.md)). Both
 tables retain 4,096-byte rows, which is one native PIR instance. Entries and events have
 variable widths within those rows. Earlier shard bytes are refused, not reinterpreted.
 
@@ -203,11 +207,13 @@ supports bounded inclusive ranges. A combined mixed-tier cost report must use th
 boundaries and aggregate exact scripts across tiers; separate tier percentile summaries
 cannot be added.
 
-The event journal is version 2 and stores the 87-byte record. Opening a version-1 journal
-returns an error and leaves the files in place; a version-2 journal is built only into a
-new directory, either by re-ingest or by `journal-convert-v1`, which reads a committed
-prefix of the source without taking a writer lock and renames the result into place only
-once it is durable.
+The event journal is version 4 and stores typed lookup keys
+(`key_kind u8 | key_len u16 | key_bytes`, `0` for legacy locking scripts and `1` for 34-byte
+PQ lookup keys) alongside length-prefixed events carrying metadata and `FLAG_PQ`. Opening an
+earlier journal version (1, 2, or 3) returns an error and leaves the files untouched; a version-4
+journal is built into a new directory (either by re-ingest from the journal's start height, or via
+`journal-convert-v1` for legacy v1 inputs) so `pir-deploy rollback` retains the previous journal
+in place until cutover completes.
 
 ## Private record layout
 

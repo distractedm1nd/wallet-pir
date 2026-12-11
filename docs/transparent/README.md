@@ -74,7 +74,8 @@ Schema v10 is deployed; the [SSH cutover and public checks](https://github.com/v
 [architecture](architecture.md#private-record-layout),
 [storage evidence](https://github.com/valargroup/wallet-pir/blob/c00c2101e85fb9518ef8509f4478ed097ce49814/evidence/transparent/compact-layout-2026-09-28/README.md) and
 [qualification gates](remaining-work.md#schema-v10-qualification-and-republication).
-The journal remains version 2.
+The source event journal is version 4 (`transparent-shard-v13` with legacy and post-quantum
+transparent lookup keys); earlier journal versions are refused untouched on cutover.
 
 ## Experiments
 

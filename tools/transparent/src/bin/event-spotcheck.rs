@@ -26,7 +26,6 @@ use clap::Parser;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use transparent_events::TransparentEvent;
-use transparent_filter::ScriptBytes;
 use transparent_publisher::ingest::zakura::NodeClient;
 use transparent_shared::journal::events::EventStore;
 
@@ -89,11 +88,11 @@ struct Line {
     spent_index: u32,
 }
 
-fn journal_line(script: &ScriptBytes, event: &TransparentEvent) -> Line {
+fn journal_line(key: &transparent_filter::LookupKey, event: &TransparentEvent) -> Line {
     match event {
         TransparentEvent::Receive(receive) => Line {
             metadata: metadata_line(event),
-            script: hex::encode(script.as_slice()),
+            script: hex::encode(key.raw_bytes()),
             kind: "receive",
             height: receive.height,
             transaction_index: receive.transaction_index,
@@ -106,7 +105,7 @@ fn journal_line(script: &ScriptBytes, event: &TransparentEvent) -> Line {
         },
         TransparentEvent::Spend(spend) => Line {
             metadata: metadata_line(event),
-            script: hex::encode(script.as_slice()),
+            script: hex::encode(key.raw_bytes()),
             kind: "spend",
             height: spend.height,
             transaction_index: spend.transaction_index,
@@ -550,7 +549,7 @@ async fn main() -> Result<(), BoxError> {
             .collect();
         let started = std::time::Instant::now();
         let (node_hash, node, lookups) =
-            node_lines(&client, *height, cli.batch, store.version() == 3).await?;
+            node_lines(&client, *height, cli.batch, store.version() >= 3).await?;
         let journal_hash = entry.block_hash.to_display_hex();
         let missing = only_in(&node, &journal);
         let extra = only_in(&journal, &node);

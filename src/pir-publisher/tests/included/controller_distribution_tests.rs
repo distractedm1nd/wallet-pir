@@ -55,10 +55,10 @@ fn publication_fixture(root: &Path, through: u64, bounded: bool) -> (PathBuf, Sh
         // Full qualification retains the original mixed deployed geometries.
         let mut events = if h == 2 || (bounded && h == 1) {
             vec![(
-                ScriptBytes::new(vec![
+                transparent_filter::LookupKey::Legacy(ScriptBytes::new(vec![
                     0x76, 0xa9, 0x14, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                     0x88, 0xac,
-                ]),
+                ])),
                 TransparentEvent::Receive(transparent_events::ReceiveEvent {
                     metadata: Some(transparent_events::TransactionMetadata {
                         fee: transparent_events::FeeState::Exact(1000),
@@ -71,6 +71,7 @@ fn publication_fixture(root: &Path, through: u64, bounded: bool) -> (PathBuf, Sh
                     output_index: 0,
                     value: 50_000,
                     coinbase: false,
+                    pq: false,
                 }),
             )]
         } else {
@@ -80,7 +81,7 @@ fn publication_fixture(root: &Path, through: u64, bounded: bool) -> (PathBuf, Sh
             // Two archive scripts close the first real shard at height one.
             // The single recent script stays below this small sealing target.
             let mut other = events[0].clone();
-            other.0 = ScriptBytes::new(vec![0x51]);
+            other.0 = transparent_filter::LookupKey::Legacy(ScriptBytes::new(vec![0x51]));
             let TransparentEvent::Receive(event) = &mut other.1 else {
                 unreachable!()
             };
@@ -2060,11 +2061,13 @@ async fn restored_history_serves_before_validation_and_withdraws_on_a_body_misma
     assert_eq!(status("integrity_validation")["inventory_sha256"], sha256);
 
     // Same-size corruption found after start withdraws the publication and
-    // is recorded for the next process.
+    // is recorded for the next process. Pick a table past artifacts[0] so the
+    // validator is not already paused inside it with an earlier FileIdentity.
     let table = inventory
         .artifacts
         .iter()
-        .find(|a| a.kind == Kind::ArchiveTable)
+        .skip(1)
+        .find(|a| matches!(a.kind, Kind::ArchiveTable | Kind::RecentTable))
         .unwrap();
     let file = std::fs::File::options()
         .read(true)

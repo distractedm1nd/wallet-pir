@@ -75,7 +75,8 @@ fn main() -> Result<(), Error> {
     let mut count = 0;
     for h in 0..=end {
         for (script, event) in store.events_at(h)?.unwrap_or_default() {
-            if scripts.contains(script.as_slice()) {
+            let raw = script.as_slice();
+            if scripts.contains(raw) {
                 count += 1;
                 if count > a.max_events {
                     return Err(
@@ -83,9 +84,9 @@ fn main() -> Result<(), Error> {
                     );
                 }
                 events
-                    .get_mut(&hex::encode(script.as_slice()))
+                    .get_mut(&hex::encode(raw))
                     .unwrap()
-                    .push(EventRecord::new(script.as_slice(), &event)?);
+                    .push(EventRecord::new(raw, &event)?);
             }
         }
         if h % 250_000 == 0 {

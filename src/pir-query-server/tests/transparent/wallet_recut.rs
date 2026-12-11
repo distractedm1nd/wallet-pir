@@ -52,6 +52,7 @@ fn receive(height: u64, txid_tag: u64, value: u64) -> TransparentEvent {
         output_index: 0,
         value,
         coinbase: false,
+        pq: false,
     })
 }
 
@@ -73,6 +74,7 @@ fn events() -> Vec<(ScriptBytes, TransparentEvent)> {
                 input_index: 0,
                 spent_txid: txid(100),
                 spent_output_index: 0,
+                pq: false,
             }),
         ),
         (script(2), receive(FIRST + SPAN + 3, 300, 7_000)),

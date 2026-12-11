@@ -2,7 +2,7 @@
 use transparent_shared::journal::events::EventStore;
 use zakura_pir_protocol::transparent::events as transparent_events;
 use zakura_pir_publisher::transparent as transparent_shard;
-use zakura_pir_publisher::transparent::filter::ScriptBytes;
+use zakura_pir_publisher::transparent::filter::LookupKey;
 
 /// Immutable journal view used by both the one-shot tool and controller snapshots.
 pub trait EventJournal {
@@ -16,7 +16,7 @@ pub trait EventJournal {
         &self,
         height: u64,
     ) -> Result<
-        Option<Vec<(ScriptBytes, transparent_events::TransparentEvent)>>,
+        Option<Vec<(LookupKey, transparent_events::TransparentEvent)>>,
         transparent_shared::journal::events::EventStoreError,
     >;
 }
@@ -43,7 +43,7 @@ impl EventJournal for EventStore {
         &self,
         height: u64,
     ) -> Result<
-        Option<Vec<(ScriptBytes, transparent_events::TransparentEvent)>>,
+        Option<Vec<(LookupKey, transparent_events::TransparentEvent)>>,
         transparent_shared::journal::events::EventStoreError,
     > {
         self.events_at(height)

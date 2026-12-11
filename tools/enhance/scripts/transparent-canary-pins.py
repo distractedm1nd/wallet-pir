@@ -18,7 +18,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
-SCHEMA = 'transparent-shard-v12'
+SCHEMA = 'transparent-shard-v13'
 GROUPS = {(g, t) for g in ('decoupled-2k-8k', 'decoupled-32k-32k') for t in ('directory', 'pages')}
 
 

@@ -100,6 +100,7 @@ pub fn chain() -> Vec<Vec<(ScriptBytes, TransparentEvent)>> {
             output_index: 0,
             value: 50_000,
             coinbase: false,
+            pq: false,
         }),
     );
     push(
@@ -113,6 +114,7 @@ pub fn chain() -> Vec<Vec<(ScriptBytes, TransparentEvent)>> {
             input_index: 0,
             spent_txid: txid(100),
             spent_output_index: 0,
+            pq: false,
         }),
     );
 
@@ -128,6 +130,7 @@ pub fn chain() -> Vec<Vec<(ScriptBytes, TransparentEvent)>> {
                 output_index: 0,
                 value: 7_000 + n as u64,
                 coinbase: false,
+                pq: false,
             }),
         );
     }
@@ -146,6 +149,7 @@ pub fn chain() -> Vec<Vec<(ScriptBytes, TransparentEvent)>> {
                 output_index: 0,
                 value: 11,
                 coinbase: false,
+                pq: false,
             }),
         );
     }
@@ -164,6 +168,7 @@ pub fn chain() -> Vec<Vec<(ScriptBytes, TransparentEvent)>> {
                     output_index: 0,
                     value: 1,
                     coinbase: false,
+                    pq: false,
                 }),
             );
         }

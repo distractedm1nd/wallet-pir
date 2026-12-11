@@ -750,11 +750,11 @@ mod tests {
         for (table, expected) in [
             (
                 Table::Directory,
-                "46ba8d8d86249da03515d39d040cf0eb3c6c855184d1be9ace8105fcdca1268e",
+                "3a98737f4d616331760405c640587c0d9f529e368e20fa92afc359bc9d2c66c8",
             ),
             (
                 Table::Pages,
-                "d33bfa136896186dd41930aae1aa2858d3c4d25c9792e45c0fe8c6fb5165ebcf",
+                "fbe4c1995eccd75eda2f13ceeb72bc3608e5526dbeabda27f96e5cd239967772",
             ),
             (
                 Table::TxDirectory,
@@ -782,11 +782,11 @@ mod tests {
         for (table, expected) in [
             (
                 Table::Directory,
-                "4c722ebed0b3e1abe052ecb3cdc4737f5d17387b133950c7726cd5c3f65e3873",
+                "491f06e84d05cc21b40214d9d40fa41360c3961e6be24fb2459667aae49fb8f1",
             ),
             (
                 Table::Pages,
-                "43f355f96bfcee8d63b630c4058a0cacf5125edb40a65ada184d35f008c91f2a",
+                "8925082ff33b38a53db574b2a992b05109cc5a2f097e4b2f19313956f4de5f70",
             ),
             (
                 Table::TxDirectory,

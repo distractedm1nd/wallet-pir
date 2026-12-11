@@ -163,6 +163,7 @@ mod tests {
             output_index: 0,
             value: 5,
             coinbase: true,
+            pq: false,
         });
         let mut record = vec![1, 0, 0x51];
         record.extend_from_slice(&event.to_bytes().unwrap());

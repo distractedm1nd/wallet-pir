@@ -57,7 +57,6 @@ use clap::Parser;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use transparent_events::TransparentEvent;
-use transparent_filter::ScriptBytes;
 use transparent_publisher::ingest::state::StateReader;
 use transparent_publisher::ingest::zakura::NodeClient;
 use transparent_shard::layout::{by_name as geometry_by_name, Geometry};
@@ -270,7 +269,10 @@ fn derive(
 /// publisher closes the open directory shard with its open page shard at the
 /// tier change, so anything later would cut an archive shard short.
 fn seal_back(
-    events: &mut impl FnMut(u64) -> Result<Vec<(ScriptBytes, TransparentEvent)>, BoxError>,
+    events: &mut impl FnMut(
+        u64,
+    )
+        -> Result<Vec<(transparent_filter::LookupKey, TransparentEvent)>, BoxError>,
     archive: &Geometry,
     start: u64,
     calendar: u64,

@@ -25,7 +25,7 @@ use zakura_pir_publisher::transparent as transparent_shard;
 mod workload;
 
 /// One block's indexed events, as the journal holds them.
-type JournalBlock = (u64, Vec<(ScriptBytes, TransparentEvent)>);
+type JournalBlock = (u64, Vec<(transparent_filter::LookupKey, TransparentEvent)>);
 
 use clap::Parser;
 use pir_query_server::transparent::history::service::{router, ServiceConfig, ServiceState};
@@ -223,8 +223,10 @@ fn scan_journal(
             .events_at(height)?
             .ok_or_else(|| format!("height {height} is missing"))?;
         if height >= from_height {
-            for (script, _) in &events {
-                census.observe(script.as_slice());
+            for (key, _) in &events {
+                if let Some(table_key) = key.to_table_key() {
+                    census.observe(table_key.as_ref());
+                }
             }
         }
         blocks.push((height, events));
@@ -245,9 +247,11 @@ fn traverse(
         if *height < from_height {
             continue;
         }
-        for (script, event) in block {
-            if wanted.contains(script.as_slice()) {
-                events.push((script.as_slice().to_vec(), *event));
+        for (key, event) in block {
+            if let Some(table_key) = key.to_table_key() {
+                if wanted.contains(table_key.as_ref()) {
+                    events.push((table_key.into_owned(), *event));
+                }
             }
         }
     }

@@ -52,7 +52,7 @@ zcash_protocol = { package = "zakura-protocol", version = "=7.0.0-alpha.5" }
 # It depends only on zakura-protocol and two hash crates, so reading transactions does
 # not compile the Sapling, Orchard or Halo2 stack. It checks framing, not curve points
 # or proofs.
-zcash_transaction_wire = { package = "zakura-transaction-wire", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "3277adfcf587b73cd1184030dc5f19deb48d8c12" }
+zcash_transaction_wire = { package = "zakura-transaction-wire", git = "https://github.com/zcashlabs/wallet-libraries.git", rev = "691e694413ed139d43a8ad6570a901d510bcd5b5" }
 orchard = { package = "zakura-orchard", version = "=7.0.0-alpha.5", default-features = false, features = ["std", "backend-halo2"], optional = true }
 # Pinned to the same revision as `zakura-chain`, and it must stay that way: the
 # `rocksdb` reader opens the node's database directly, so its format must match

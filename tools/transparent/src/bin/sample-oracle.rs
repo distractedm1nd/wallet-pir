@@ -47,10 +47,13 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .collect::<Result<_, _>>()?;
     let mut events: HashMap<Vec<u8>, Vec<transparent_events::TransparentEvent>> = HashMap::new();
     for height in 0..=anchor {
-        for (script, event) in store.events_at(height)?.ok_or("journal gap")? {
-            if scripts.contains(script.as_slice()) {
+        for (key, event) in store.events_at(height)?.ok_or("journal gap")? {
+            let Some(table_key) = key.to_table_key() else {
+                continue;
+            };
+            if scripts.contains(table_key.as_ref()) {
                 events
-                    .entry(script.as_slice().to_vec())
+                    .entry(table_key.into_owned())
                     .or_default()
                     .push(event);
             }

@@ -309,6 +309,7 @@ async fn compact_outpoint_context_resets_across_a_sqlite_restart() {
                 output_index: 3,
                 value: 123,
                 coinbase: false,
+                pq: false,
             }),
         ));
     }
@@ -323,6 +324,7 @@ async fn compact_outpoint_context_resets_across_a_sqlite_restart() {
             input_index: 2,
             spent_txid: txid(10_078),
             spent_output_index: 3,
+            pq: false,
         }),
     ));
     for i in 80..82u64 {
@@ -336,6 +338,7 @@ async fn compact_outpoint_context_resets_across_a_sqlite_restart() {
                 output_index: 3,
                 value: 123,
                 coinbase: false,
+                pq: false,
             }),
         ));
     }
@@ -772,6 +775,7 @@ async fn a_superseded_provisional_tail_is_truncated_and_replayed_not_appended() 
             output_index: 0,
             value: 9_000,
             coinbase: false,
+            pq: false,
         }),
     ));
     let dir_b = tempfile::tempdir().unwrap();
@@ -886,6 +890,7 @@ async fn a_reorg_below_the_tier_boundary_rewinds_to_the_accepted_ancestor() {
             output_index: 0,
             value: 123,
             coinbase: false,
+            pq: false,
         }),
     ));
     let dir_b = tempfile::tempdir().unwrap();
@@ -1131,6 +1136,7 @@ fn receives_of_7(heights: &[u64]) -> Vec<(ScriptBytes, TransparentEvent)> {
                     output_index: 0,
                     value: 1_000 + n as u64,
                     coinbase: false,
+                    pq: false,
                 }),
             )
         })

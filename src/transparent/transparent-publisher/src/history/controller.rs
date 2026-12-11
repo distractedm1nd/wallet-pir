@@ -1170,7 +1170,9 @@ mod tests {
             };
             let events = if populated {
                 vec![(
-                    transparent_filter::ScriptBytes::new(vec![0x51, h as u8]),
+                    transparent_filter::LookupKey::Legacy(transparent_filter::ScriptBytes::new(
+                        vec![0x51, h as u8],
+                    )),
                     TransparentEvent::Receive(ReceiveEvent {
                         metadata: Some(TransactionMetadata {
                             fee: FeeState::Exact(0),
@@ -1183,6 +1185,7 @@ mod tests {
                         output_index: 0,
                         value: 5_000,
                         coinbase: false,
+                        pq: false,
                     }),
                 )]
             } else {

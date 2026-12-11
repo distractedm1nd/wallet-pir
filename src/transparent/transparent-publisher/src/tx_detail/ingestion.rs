@@ -242,8 +242,8 @@ mod tests {
     }
 
     /// `meta.json`, `events.bin`, `blocks.bin` and `checkpoint.bin` as a
-    /// version-2 writer committed them: one fixed-size receive per block.
-    fn write_v2_journal(dir: &Path) {
+    /// version-4 writer committed them: one legacy receive per block.
+    fn write_v4_journal(dir: &Path) {
         std::fs::create_dir_all(dir).unwrap();
         let (mut events, mut blocks) = (vec![], vec![]);
         for height in START..=TIP {
@@ -256,15 +256,19 @@ mod tests {
                 output_index: 0,
                 value: 1_000,
                 coinbase: false,
+                pq: false,
             });
+            let raw = event.to_bytes().unwrap();
             blocks.extend_from_slice(hash(height).internal_bytes());
             blocks.extend_from_slice(&(events.len() as u64).to_le_bytes());
             blocks.extend_from_slice(&1u64.to_le_bytes());
+            events.push(0u8);
             events.extend_from_slice(&(script.len() as u16).to_le_bytes());
             events.extend_from_slice(&script);
-            events.extend_from_slice(&event.to_legacy_bytes());
+            events.extend_from_slice(&(raw.len() as u16).to_le_bytes());
+            events.extend_from_slice(&raw);
         }
-        let meta = format!(r#"{{"version":2,"genesis_hash":"{GENESIS}","start_height":{START}}}"#);
+        let meta = format!(r#"{{"version":4,"genesis_hash":"{GENESIS}","start_height":{START}}}"#);
         std::fs::write(dir.join("meta.json"), meta).unwrap();
         std::fs::write(dir.join("events.bin"), &events).unwrap();
         std::fs::write(dir.join("blocks.bin"), &blocks).unwrap();
@@ -312,11 +316,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_existing_version_two_journal_resumes_in_place_at_an_unchanged_tip() {
+    async fn an_existing_version_four_journal_resumes_in_place_at_an_unchanged_tip() {
         let temp = tempfile::tempdir().unwrap();
         let (journal, root) = (temp.path().join("journal"), temp.path().join("root"));
         std::fs::create_dir_all(&root).unwrap();
-        write_v2_journal(&journal);
+        write_v4_journal(&journal);
         let before = files(&journal);
 
         let (mut ingestion, updates) = writer(&journal, &root);
@@ -350,7 +354,7 @@ mod tests {
 
         // A restart reopens the same journal with its version and identity.
         let (mut reopened, _) = writer(&journal, &root);
-        assert_eq!(reopened.store.version(), 2);
+        assert_eq!(reopened.store.version(), 4);
         assert_eq!(reopened.store.genesis_hash(), GENESIS);
         catch_up(&mut reopened, &Canonical, &observation(GENESIS, 1))
             .await

@@ -3,11 +3,11 @@
 //! orphans before activation.
 use super::*;
 use std::collections::BTreeMap;
-use transparent_filter::ScriptBytes;
+use transparent_filter::{LookupKey, ScriptBytes};
 use transparent_shared::journal::display_journal;
 use zakura_pir_protocol::transparent::events::{ReceiveEvent, SpendEvent, TransparentEvent, Txid};
 
-fn receive(height: u64, tag: u8, script: &[u8]) -> (ScriptBytes, TransparentEvent) {
+fn receive(height: u64, tag: u8, script: &[u8]) -> (LookupKey, TransparentEvent) {
     let event = TransparentEvent::Receive(ReceiveEvent {
         metadata: None,
         height: height as u32,
@@ -16,11 +16,12 @@ fn receive(height: u64, tag: u8, script: &[u8]) -> (ScriptBytes, TransparentEven
         output_index: u32::from(tag),
         value: 5_000,
         coinbase: false,
+        pq: false,
     });
-    (ScriptBytes::new(script.to_vec()), event)
+    (LookupKey::Legacy(ScriptBytes::new(script.to_vec())), event)
 }
 
-fn spend(height: u64, tag: u8, script: &[u8]) -> (ScriptBytes, TransparentEvent) {
+fn spend(height: u64, tag: u8, script: &[u8]) -> (LookupKey, TransparentEvent) {
     let event = TransparentEvent::Spend(SpendEvent {
         metadata: None,
         height: height as u32,
@@ -29,8 +30,23 @@ fn spend(height: u64, tag: u8, script: &[u8]) -> (ScriptBytes, TransparentEvent)
         input_index: 0,
         spent_txid: Txid([1; 32]),
         spent_output_index: 1,
+        pq: false,
     });
-    (ScriptBytes::new(script.to_vec()), event)
+    (LookupKey::Legacy(ScriptBytes::new(script.to_vec())), event)
+}
+
+fn pq_receive(height: u64, tag: u8, commitment: [u8; 32]) -> (LookupKey, TransparentEvent) {
+    let event = TransparentEvent::Receive(ReceiveEvent {
+        metadata: None,
+        height: height as u32,
+        txid: Txid([tag; 32]),
+        transaction_index: 0,
+        output_index: u32::from(tag),
+        value: 5_000,
+        coinbase: false,
+        pq: true,
+    });
+    (LookupKey::pq(0x00, 0x01, commitment), event)
 }
 
 /// Every file under `root` with its bytes, except the writer's lock file.
@@ -50,19 +66,19 @@ fn tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     found
 }
 
-/// A version-3 journal laid out by hand from the documented format: blocks
-/// `0..=tip` of `chain`, with events at heights one and three and an
-/// oversized script held only in height two's display sidecar.
-fn lay_version_three(
+/// A version-4 journal laid out by hand from the documented format: blocks
+/// `0..=tip` of `chain`, with legacy and PQ events at heights one and three and
+/// an oversized legacy script held only in height two's display sidecar.
+fn lay_version_four(
     dir: &Path,
     chain: &[Vec<u8>],
     tip: u64,
-) -> Vec<Vec<(ScriptBytes, TransparentEvent)>> {
+) -> Vec<Vec<(LookupKey, TransparentEvent)>> {
     std::fs::create_dir_all(dir).unwrap();
     std::fs::write(
         dir.join("meta.json"),
         format!(
-            r#"{{"version":3,"genesis_hash":"{}","start_height":0}}"#,
+            r#"{{"version":4,"genesis_hash":"{}","start_height":0}}"#,
             hash(&chain[0]).to_display_hex()
         ),
     )
@@ -73,16 +89,21 @@ fn lay_version_three(
         let in_journal = match height {
             1 => vec![
                 receive(1, 1, &[0x76, 0xa9, 0x14, 1]),
-                receive(1, 2, &[0x6a, 0x01, 0xff]),
+                pq_receive(1, 2, [0xfe; 32]),
             ],
             3 => vec![spend(3, 3, &[0x76, 0xa9, 0x14, 1])],
             _ => vec![],
         };
         let offset = events.len() as u64;
-        for (script, event) in &in_journal {
+        for (key, event) in &in_journal {
+            let (kind, raw_key): (u8, &[u8]) = match key {
+                LookupKey::Legacy(script) => (0, script.as_slice()),
+                LookupKey::Pq(pq) => (1, pq.as_bytes().as_slice()),
+            };
             let raw = event.to_bytes().unwrap();
-            events.extend((script.as_slice().len() as u16).to_le_bytes());
-            events.extend(script.as_slice());
+            events.push(kind);
+            events.extend((raw_key.len() as u16).to_le_bytes());
+            events.extend(raw_key);
             events.extend((raw.len() as u16).to_le_bytes());
             events.extend(raw);
         }
@@ -114,19 +135,19 @@ fn lay_version_three(
     laid
 }
 
-/// An existing version-3 journal is opened in place by the root-scheduled
+/// An existing version-4 journal is opened in place by the root-scheduled
 /// writer: an unchanged tip extracts and rewrites nothing, an extension and a
 /// same-height reorg touch only blocks above the kept ones, and a restart
 /// still reads the original records and sidecar under the original codec.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_hand_laid_version_three_journal_resumes_in_place_under_root_ingestion() {
+async fn a_hand_laid_version_four_journal_resumes_in_place_under_root_ingestion() {
     let follow = follow_fixture().await;
-    let dir = follow._root.path().join("hand-laid-v3");
-    let laid = lay_version_three(&dir, &follow.chain.read().unwrap(), 4);
+    let dir = follow._root.path().join("hand-laid-v4");
+    let laid = lay_version_four(&dir, &follow.chain.read().unwrap(), 4);
     let genesis = hash(&follow.chain.read().unwrap()[0]).to_display_hex();
     let before = tree(&dir);
     let journal = EventStore::open(&dir, &genesis, 0).unwrap();
-    assert_eq!(journal.version(), 3);
+    assert_eq!(journal.version(), 4);
     assert!(
         EventStore::open(&dir, &genesis, 0).is_err(),
         "a second writer is refused"
@@ -178,9 +199,9 @@ async fn a_hand_laid_version_three_journal_resumes_in_place_under_root_ingestion
     drop(writer);
     drop(store);
 
-    // A restart reads the hand-laid records and sidecar under version 3.
+    // A restart reads the hand-laid records and sidecar under version 4.
     let reopened = EventStore::open(&dir, &genesis, 0).unwrap();
-    assert_eq!(reopened.version(), 3);
+    assert_eq!(reopened.version(), 4);
     assert_eq!(reopened.covered_through(), Some(6));
     for (height, events) in laid.iter().enumerate() {
         assert_eq!(&reopened.events_at(height as u64).unwrap().unwrap(), events);
