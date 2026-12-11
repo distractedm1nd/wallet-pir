@@ -179,7 +179,7 @@ class Fake(Executor):
             self.disk[host] = (1000, 500)
         # The m-8vcpu-64gb coordinator.
         self.put(coordinator, '/proc/meminfo', 'MemTotal:       67108864 kB\nMemAvailable:   50331648 kB\n')
-        self.put(coordinator, '/root/.cache/zakura/state/v29/mainnet/CURRENT', 'MANIFEST')
+        self.put(coordinator, '/root/.cache/zakura/state/v35/mainnet/CURRENT', 'MANIFEST')
 
     # ------------------------------------------------------------ executor
 
@@ -786,12 +786,12 @@ class PreflightTests(Base):
         self.assertTrue(any('W0 baseline' in p for p in poc.action_problems('workers')))
 
     def test_ingest_needs_the_node_state_directory(self):
-        del self.fake.files[('coordinator', '/root/.cache/zakura/state/v29/mainnet/CURRENT')]
+        del self.fake.files[('coordinator', '/root/.cache/zakura/state/v35/mainnet/CURRENT')]
         self.fake.dirs = {d for d in self.fake.dirs if 'zakura/state' not in d[1]}
         poc = self.poc()
         with self.assertRaisesRegex(P.PocError, 'preflight refused'):
             poc.act('ingest-start', poc.plan_sha256())
-        self.assertIn('problem: coordinator: node state directory /root/.cache/zakura/state/v29/mainnet is missing',
+        self.assertIn('problem: coordinator: node state directory /root/.cache/zakura/state/v35/mainnet is missing',
                       self.output)
 
     def test_unreviewed_plan_lock_and_schema_fence_refuse_before_any_change(self):

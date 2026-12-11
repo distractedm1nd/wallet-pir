@@ -13,7 +13,7 @@ use zakura_pir_publisher::transparent::filter as transparent_filter;
 use clap::Parser;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use transparent_filter::{build_range_filter_with, BlockHash, ScriptBytes, ShardKey};
+use transparent_filter::{BlockHash, ShardKey};
 use transparent_shared::journal::events::EventStore;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -83,13 +83,13 @@ fn main() -> Result<(), BoxError> {
     let mut totals = vec![0u64; params.len()];
     let mut elements_total = 0u64;
     for (id, start, end) in &shards {
-        let mut set: BTreeSet<Vec<u8>> = BTreeSet::new();
+        let mut set: BTreeSet<transparent_filter::LookupKey> = BTreeSet::new();
         for height in *start..=*end {
-            for (script, _) in store.events_at(height)?.unwrap_or_default() {
-                set.insert(script.as_slice().to_vec());
+            for (key, _) in store.events_at(height)?.unwrap_or_default() {
+                set.insert(key);
             }
         }
-        let elements: Vec<ScriptBytes> = set.into_iter().map(ScriptBytes::new).collect();
+        let elements: Vec<transparent_filter::LookupKey> = set.into_iter().collect();
         let terminal = store.block_at(*end).ok_or("uncovered end")?.block_hash;
         let key = ShardKey::derive(
             transparent_filter::RANGE_PROFILE,
@@ -101,7 +101,8 @@ fn main() -> Result<(), BoxError> {
         );
         let mut row = Vec::new();
         for (index, (p, m)) in params.iter().enumerate() {
-            let bytes = build_range_filter_with(key, &elements, *m, *p)?.len() as u64;
+            let bytes = transparent_filter::build_range_filter_keys_with(key, &elements, *m, *p)?
+                .len() as u64;
             totals[index] += bytes;
             row.push(bytes.to_string());
         }

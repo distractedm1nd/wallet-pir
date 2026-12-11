@@ -115,8 +115,8 @@ pub fn publish_until(
     stop: &dyn Fn() -> bool,
 ) -> Result<transparent_filter::ShardMap, BoxError> {
     let stopped = || -> BoxError { Box::new(transparent_shared::publication::Stopped) };
-    if store.journal_version() != 3 {
-        return Err("v12 publication requires a v3 journal with transaction metadata".into());
+    if store.journal_version() != transparent_shared::journal::events::STORE_VERSION {
+        return Err("v13 publication requires a v4 journal with lookup-keyed events".into());
     }
     let started = std::time::Instant::now();
     let Some(journal_end) = store.covered_through() else {
@@ -228,8 +228,39 @@ pub fn publish_until(
                     )?
                     .shards
                     .into_iter()
-                    .map(|entry| (entry.shard_id, entry))
-                    .collect()
+                    .map(|entry| {
+                        let manifest_path = previous_dir
+                            .join(&entry.manifest_digest)
+                            .join("manifest.json");
+                        let manifest: ShardManifest = serde_json::from_slice(
+                            &std::fs::read(&manifest_path).map_err(|error| {
+                                format!(
+                                    "previous publication shard {} missing manifest {}: {error}",
+                                    entry.shard_id,
+                                    manifest_path.display()
+                                )
+                            })?,
+                        )
+                        .map_err(|error| {
+                            format!(
+                                "previous publication shard {} has unreadable manifest {}: {error}",
+                                entry.shard_id,
+                                manifest_path.display()
+                            )
+                        })?;
+                        if manifest.schema != transparent_shard::manifest::SCHEMA {
+                            return Err(format!(
+                                "previous publication shard {} uses schema {:?}, expected {:?}; \
+                                 publish into a fresh output directory",
+                                entry.shard_id,
+                                manifest.schema,
+                                transparent_shard::manifest::SCHEMA
+                            )
+                            .into());
+                        }
+                        Ok::<_, BoxError>((entry.shard_id, entry))
+                    })
+                    .collect::<Result<std::collections::BTreeMap<_, _>, _>>()?
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Default::default(),
             Err(error) => return Err(error.into()),
@@ -392,7 +423,7 @@ pub fn publish_until(
             .ok_or_else(|| format!("height {height} is missing from the journal"))?;
         if events.iter().any(|(_, event)| event.metadata().is_none()) {
             return Err(
-                format!("height {height} lacks transaction metadata required by v12").into(),
+                format!("height {height} lacks transaction metadata required by v13").into(),
             );
         }
         let built = stream.push_block((height, events), &terminal)?;
@@ -1022,7 +1053,7 @@ mod tests {
     fn block(store: &mut EventStore, h: u64, tag: u8) {
         use transparent_events::{ReceiveEvent, TransparentEvent};
         let events = vec![(
-            ScriptBytes::new(vec![0x51, tag]),
+            transparent_filter::LookupKey::Legacy(ScriptBytes::new(vec![0x51, tag])),
             TransparentEvent::Receive(ReceiveEvent {
                 metadata: Some(transparent_events::TransactionMetadata {
                     fee: transparent_events::FeeState::Exact(0),
@@ -1035,6 +1066,7 @@ mod tests {
                 output_index: 0,
                 value: 100,
                 coinbase: false,
+                pq: false,
             }),
         )];
         store
@@ -1575,7 +1607,7 @@ mod tests {
             txid[..8].copy_from_slice(&h.to_le_bytes());
             txid[8] = k;
             events.push((
-                ScriptBytes::new(vec![0x51, tag]),
+                transparent_filter::LookupKey::Legacy(ScriptBytes::new(vec![0x51, tag])),
                 TransparentEvent::Receive(ReceiveEvent {
                     metadata: Some(transparent_events::TransactionMetadata {
                         fee: transparent_events::FeeState::Exact(0),
@@ -1588,6 +1620,7 @@ mod tests {
                     output_index: 0,
                     value: 100,
                     coinbase: false,
+                    pq: false,
                 }),
             ));
         }

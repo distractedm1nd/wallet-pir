@@ -93,7 +93,7 @@ class DistributionTests(unittest.TestCase):
             self.replies[distribution.PREFIX + "artifacts/" + digest] = body
         inventory = {"schema": "transparent-prepared-distribution-v1",
                      "profile": distribution.PROFILE, "runtime": distribution.RUNTIME,
-                     "shard_schema": "transparent-shard-v12", "network": "main",
+                     "shard_schema": "transparent-shard-v13", "network": "main",
                      "genesis_hash": "00" * 32,
                      "map_sha256": hashlib.sha256(json.dumps(mapping, separators=(",", ":")).encode()).hexdigest(),
                      "recent_from_shard": 1, "artifacts": artifacts}

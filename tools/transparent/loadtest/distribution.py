@@ -152,7 +152,7 @@ RUNTIME = "transparent-runtime-v3/native-two-mask-p8-g27x1/interleaved-u8/ipir-3
 def validate_inventory(inventory, current):
     if (inventory.get("schema") != "transparent-prepared-distribution-v1" or
         inventory.get("profile") != PROFILE or inventory.get("runtime") != RUNTIME or
-        inventory.get("shard_schema") != "transparent-shard-v12" or
+        inventory.get("shard_schema") != "transparent-shard-v13" or
         inventory.get("network") != current["network"] or
         inventory.get("genesis_hash") != current["genesis_hash"] or
         not is_digest(inventory.get("map_sha256"))):

@@ -105,7 +105,7 @@ DEPLOY_KEY = PUBLISHER + '/credentials/deploy-ssh'
 KNOWN_HOSTS = PUBLISHER + '/credentials/known_hosts'
 ACTUATOR_OPERATION = PUBLISHER + '/scaler/journal/operation.json'
 HISTORY_STATUS = 'http://127.0.0.1:8094/v1/status'
-NODE_STATE = 'state/v29/mainnet'
+NODE_STATE = 'state/v35/mainnet'
 # The public txid prefix: a site serves its release's own /v2 paths.
 SITE_API = '/v2/txid'
 # Every prefix a site forwards to its worker: the canonical Transparent route
