@@ -2,7 +2,7 @@
 use zakura_pir_client::transparent::filter as transparent_filter;
 use zakura_pir_client::transparent::filter::ParentClientExt as _;
 use zakura_pir_protocol::transparent::events as transparent_events;
-use zakura_pir_publisher::transparent::filter::build_range_filter;
+use zakura_pir_publisher::transparent::filter::build_range_filter_keys_for;
 use zakura_pir_publisher::transparent::filter::ParentPublisherExt as _;
 
 use anyhow::{ensure, Context, Result};
@@ -152,14 +152,17 @@ fn extract(data_dir: &Path, publication: &Path, sample_path: &Path, out: &Path) 
         );
         let mut set = BTreeSet::new();
         for h in c.start_height..=c.end_height {
-            for (s, e) in journal.events_at(h)?.context("missing journal block")? {
+            for (k, e) in journal.events_at(h)?.context("missing journal block")? {
                 ensure!(u64::from(e.height()) == h, "event height mismatch");
-                if s.is_filter_element() {
-                    set.insert(s.as_slice().to_vec());
+                if k.is_filter_element() {
+                    set.insert(k);
                 }
             }
         }
-        let owned: Vec<_> = set.iter().cloned().map(ScriptBytes::new).collect();
+        let profile =
+            zakura_pir_protocol::transparent::filter::profile::range_profile(&map.profile)
+                .context("unsupported range filter profile")?;
+        let owned: Vec<_> = set.iter().cloned().collect();
         let key = ShardKey::derive(
             &map.profile,
             genesis,
@@ -168,7 +171,7 @@ fn extract(data_dir: &Path, publication: &Path, sample_path: &Path, out: &Path) 
             c.end_height,
             BlockHash::from_display_hex(&c.terminal_block_hash)?,
         );
-        let bytes = build_range_filter(key, &owned)?.0;
+        let bytes = build_range_filter_keys_for(profile, key, &owned)?.0;
         ensure!(
             filter_hash(&bytes).to_display_hex() == c.filter_hash,
             "reconstructed filter mismatch at {}",
@@ -181,9 +184,10 @@ fn extract(data_dir: &Path, publication: &Path, sample_path: &Path, out: &Path) 
             &bytes,
         )?;
         let mut f = fs::File::create(out.join("scripts").join(format!("{}.bin", c.shard_id)))?;
-        for s in &set {
-            f.write_all(&(s.len() as u32).to_le_bytes())?;
-            f.write_all(s)?;
+        for k in &set {
+            let raw = k.to_table_key().expect("checked filter element");
+            f.write_all(&(raw.len() as u32).to_le_bytes())?;
+            f.write_all(&raw)?;
         }
         sizes.push((c.manifest_digest.clone(), bytes.len() as u64));
         eprintln!(
@@ -584,12 +588,15 @@ fn export_seeds(data_dir: &Path, map_path: &Path, sample_path: &Path, out: &Path
         }
     }
     for height in map.start_height..=through {
-        for (s, e) in journal.events_at(height)?.context("missing seed block")? {
+        for (k, e) in journal.events_at(height)?.context("missing seed block")? {
             ensure!(
                 u64::from(e.height()) == height,
                 "seed event height mismatch"
             );
-            if let Some(events) = wanted.get_mut(s.as_slice()) {
+            let Some(table_key) = k.to_table_key() else {
+                continue;
+            };
+            if let Some(events) = wanted.get_mut(table_key.as_ref()) {
                 events.push(e);
             }
         }
@@ -661,6 +668,7 @@ mod seed_tests {
             output_index: 0,
             value: 7,
             coinbase: false,
+            pq: false,
         });
         let spend = TransparentEvent::Spend(SpendEvent {
             metadata: None,
@@ -670,6 +678,7 @@ mod seed_tests {
             input_index: 0,
             spent_txid: Txid([3; 32]),
             spent_output_index: 0,
+            pq: false,
         });
         let mut events = Vec::new();
         let mut blocks = Vec::new();

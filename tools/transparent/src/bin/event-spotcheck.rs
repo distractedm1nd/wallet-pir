@@ -26,7 +26,6 @@ use clap::Parser;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use transparent_events::TransparentEvent;
-use transparent_filter::ScriptBytes;
 use transparent_publisher::ingest::zakura::NodeClient;
 use transparent_shared::journal::events::EventStore;
 
@@ -77,8 +76,10 @@ struct Cli {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 struct Line {
     metadata: Option<(String, u32, bool)>,
+    key_kind: &'static str,
     script: String,
     kind: &'static str,
+    pq: bool,
     height: u32,
     transaction_index: u16,
     txid: String,
@@ -89,12 +90,15 @@ struct Line {
     spent_index: u32,
 }
 
-fn journal_line(script: &ScriptBytes, event: &TransparentEvent) -> Line {
+fn journal_line(key: &transparent_filter::LookupKey, event: &TransparentEvent) -> Line {
+    let key_kind = if key.is_pq() { "pq" } else { "legacy" };
     match event {
         TransparentEvent::Receive(receive) => Line {
             metadata: metadata_line(event),
-            script: hex::encode(script.as_slice()),
+            key_kind,
+            script: hex::encode(key.raw_bytes()),
             kind: "receive",
+            pq: receive.pq,
             height: receive.height,
             transaction_index: receive.transaction_index,
             txid: receive.txid.to_display_hex(),
@@ -106,8 +110,10 @@ fn journal_line(script: &ScriptBytes, event: &TransparentEvent) -> Line {
         },
         TransparentEvent::Spend(spend) => Line {
             metadata: metadata_line(event),
-            script: hex::encode(script.as_slice()),
+            key_kind,
+            script: hex::encode(key.raw_bytes()),
             kind: "spend",
+            pq: spend.pq,
             height: spend.height,
             transaction_index: spend.transaction_index,
             txid: spend.spending_txid.to_display_hex(),
@@ -183,10 +189,15 @@ fn indexable(script: &[u8]) -> bool {
 struct VerboseTx {
     shielded_balance: i128,
     has_shielded_components: bool,
+    /// Explicit fee from ZIP 248 `valuePoolDeltas` (bundle type 5, variant 0) for non-coinbase v7 txs.
+    v7_fee: Option<u64>,
     txid: String,
     coinbase: bool,
     inputs: Vec<(String, u32)>,
     outputs: Vec<(Vec<u8>, u64)>,
+    pq_inputs: Vec<(String, u32)>,
+    /// `(outpoint_index, raw_pq_key_34_bytes, value)`
+    pq_outputs: Vec<(u32, [u8; 34], u64)>,
 }
 
 fn parse_verbose(value: &serde_json::Value) -> Result<VerboseTx, BoxError> {
@@ -199,7 +210,10 @@ fn parse_verbose(value: &serde_json::Value) -> Result<VerboseTx, BoxError> {
         .get("vin")
         .and_then(serde_json::Value::as_array)
         .ok_or_else(|| format!("{txid}: no vin array"))?;
-    let coinbase = vin.iter().any(|input| input.get("coinbase").is_some());
+    let coinbase = vin.iter().any(|input| input.get("coinbase").is_some())
+        || value
+            .get("coinbase")
+            .is_some_and(|c| c.is_object() || c.as_bool() == Some(true));
     let mut inputs = Vec::new();
     if !coinbase {
         for input in vin {
@@ -241,6 +255,111 @@ fn parse_verbose(value: &serde_json::Value) -> Result<VerboseTx, BoxError> {
         };
         outputs.push((hex::decode(script_hex)?, value));
     }
+    let mut pq_inputs = Vec::new();
+    if !coinbase {
+        if let Some(pqvin_val) = value.get("pqvin").filter(|v| !v.is_null()) {
+            let pqvin = pqvin_val
+                .as_array()
+                .ok_or_else(|| format!("{txid}: pqvin must be an array"))?;
+            for input in pqvin {
+                let previous = input
+                    .get("txid")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| format!("{txid}: pqvin without txid"))?;
+                let index = input
+                    .get("vout")
+                    .and_then(serde_json::Value::as_u64)
+                    .ok_or_else(|| format!("{txid}: pqvin without vout"))?;
+                pq_inputs.push((previous.to_string(), u32::try_from(index)?));
+            }
+        }
+    }
+    let mut pq_outputs = Vec::new();
+    if let Some(pqvout_val) = value.get("pqvout").filter(|v| !v.is_null()) {
+        let pqvout = pqvout_val
+            .as_array()
+            .ok_or_else(|| format!("{txid}: pqvout must be an array"))?;
+        for (position, output) in pqvout.iter().enumerate() {
+            let expected_n = (outputs.len() + position) as u64;
+            let n = output
+                .get("n")
+                .and_then(serde_json::Value::as_u64)
+                .ok_or_else(|| format!("{txid}: pqvout without n"))?;
+            if n != expected_n {
+                return Err(format!(
+                    "{txid}: pqvout {position} reports n={n}, expected {expected_n}"
+                )
+                .into());
+            }
+            let format = u8::try_from(
+                output
+                    .get("format")
+                    .and_then(serde_json::Value::as_u64)
+                    .ok_or_else(|| format!("{txid}: pqvout {n} without format"))?,
+            )?;
+            let scheme = u8::try_from(
+                output
+                    .get("scheme")
+                    .and_then(serde_json::Value::as_u64)
+                    .ok_or_else(|| format!("{txid}: pqvout {n} without scheme"))?,
+            )?;
+            let commitment_hex = output
+                .get("commitment")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| format!("{txid}: pqvout {n} without commitment"))?;
+            let commitment: [u8; 32] = hex::decode(commitment_hex)?
+                .try_into()
+                .map_err(|_| format!("{txid}: pqvout {n} commitment is not 32 bytes"))?;
+            let mut key = [0u8; 34];
+            key[0] = format;
+            key[1] = scheme;
+            key[2..].copy_from_slice(&commitment);
+            let value = match output.get("valueZat").or_else(|| output.get("valueSat")) {
+                Some(zat) => zat
+                    .as_u64()
+                    .ok_or_else(|| format!("{txid}: pqvout {n} has a non-integer valueZat"))?,
+                None => u64::try_from(decimal_zatoshis(
+                    output.get("value").ok_or("pqvout without value")?,
+                )?)?,
+            };
+            pq_outputs.push((u32::try_from(n)?, key, value));
+        }
+    }
+    let v7_fee = if let Some(deltas_val) = value.get("valuePoolDeltas").filter(|v| !v.is_null()) {
+        let deltas = deltas_val
+            .as_array()
+            .ok_or_else(|| format!("{txid}: valuePoolDeltas must be an array"))?;
+        if coinbase {
+            None
+        } else {
+            let mut fee: Option<u64> = None;
+            for delta in deltas {
+                let bundle_type = delta
+                    .get("bundleType")
+                    .and_then(serde_json::Value::as_u64)
+                    .ok_or_else(|| format!("{txid}: valuePoolDelta without bundleType"))?;
+                let bundle_variant = delta
+                    .get("bundleVariant")
+                    .and_then(serde_json::Value::as_u64)
+                    .ok_or_else(|| format!("{txid}: valuePoolDelta without bundleVariant"))?;
+                if bundle_type == 5 && bundle_variant == 0 {
+                    if fee.is_some() {
+                        return Err(format!("{txid}: duplicate v7 fee delta entry").into());
+                    }
+                    let signed = signed_amount(delta, "valueZat", "value")?;
+                    fee =
+                        Some(u64::try_from(-signed).map_err(|_| {
+                            format!("{txid}: non-coinbase v7 fee delta is positive")
+                        })?);
+                }
+            }
+            Some(fee.unwrap_or(0))
+        }
+    } else if value.get("version").and_then(serde_json::Value::as_u64) == Some(7) && !coinbase {
+        return Err(format!("{txid}: non-coinbase v7 transaction missing valuePoolDeltas").into());
+    } else {
+        None
+    };
     let nonempty = |key: &str| {
         value
             .get(key)
@@ -277,10 +396,13 @@ fn parse_verbose(value: &serde_json::Value) -> Result<VerboseTx, BoxError> {
     Ok(VerboseTx {
         shielded_balance,
         has_shielded_components,
+        v7_fee,
         txid,
         coinbase,
         inputs,
         outputs,
+        pq_inputs,
+        pq_outputs,
     })
 }
 
@@ -328,6 +450,175 @@ async fn verbose_transactions(
     Ok(all)
 }
 
+enum PrevOut {
+    Legacy(Vec<u8>, u64),
+    Pq([u8; 34]),
+}
+
+fn record_outputs(prevouts: &mut HashMap<(String, u32), PrevOut>, tx: &VerboseTx) {
+    for (index, (script, value)) in tx.outputs.iter().enumerate() {
+        prevouts.insert(
+            (tx.txid.clone(), index as u32),
+            PrevOut::Legacy(script.clone(), *value),
+        );
+    }
+    for (n, key, _) in &tx.pq_outputs {
+        prevouts.insert((tx.txid.clone(), *n), PrevOut::Pq(*key));
+    }
+}
+
+fn build_block_lines(
+    height: u64,
+    transactions: &[VerboseTx],
+    prevouts: &HashMap<(String, u32), PrevOut>,
+    include_metadata: bool,
+) -> Result<Vec<Line>, BoxError> {
+    let height32 = u32::try_from(height)?;
+    let mut lines = Vec::new();
+    for (transaction_index, tx) in transactions.iter().enumerate() {
+        let transaction_index = u16::try_from(transaction_index)?;
+        let fee = if tx.coinbase {
+            "not-applicable".to_string()
+        } else if let Some(explicit_fee) = tx.v7_fee {
+            if explicit_fee > transparent_events::MAX_MONEY {
+                return Err("oracle fee exceeds monetary bound".into());
+            }
+            format!("exact:{explicit_fee}")
+        } else {
+            let input_value = tx.inputs.iter().try_fold(0i128, |sum, outpoint| {
+                let PrevOut::Legacy(_, value) =
+                    prevouts.get(outpoint).ok_or("unresolved oracle prevout")?
+                else {
+                    return Err("legacy input references PQ output".into());
+                };
+                Ok::<_, BoxError>(sum + i128::from(*value))
+            })?;
+            let output_value: i128 = tx.outputs.iter().map(|(_, value)| i128::from(*value)).sum();
+            let fee = u64::try_from(input_value - output_value + tx.shielded_balance)?;
+            if fee > transparent_events::MAX_MONEY {
+                return Err("oracle fee exceeds monetary bound".into());
+            }
+            format!("exact:{fee}")
+        };
+        let metadata = include_metadata.then_some((
+            fee,
+            u32::try_from(tx.inputs.len() + tx.pq_inputs.len())?,
+            tx.has_shielded_components,
+        ));
+        for (output_index, (script, value)) in tx.outputs.iter().enumerate() {
+            if !indexable(script) {
+                continue;
+            }
+            lines.push(Line {
+                metadata: metadata.clone(),
+                key_kind: "legacy",
+                script: hex::encode(script),
+                kind: "receive",
+                pq: false,
+                height: height32,
+                transaction_index,
+                txid: tx.txid.clone(),
+                index: output_index as u32,
+                value: *value,
+                coinbase: tx.coinbase,
+                spent_txid: String::new(),
+                spent_index: 0,
+            });
+        }
+        for (output_index, pq_key, value) in &tx.pq_outputs {
+            lines.push(Line {
+                metadata: metadata.clone(),
+                key_kind: "pq",
+                script: hex::encode(pq_key),
+                kind: "receive",
+                pq: true,
+                height: height32,
+                transaction_index,
+                txid: tx.txid.clone(),
+                index: *output_index,
+                value: *value,
+                coinbase: tx.coinbase,
+                spent_txid: String::new(),
+                spent_index: 0,
+            });
+        }
+        for (input_index, (spent_txid, spent_index)) in tx.inputs.iter().enumerate() {
+            let PrevOut::Legacy(script, _) = prevouts
+                .get(&(spent_txid.clone(), *spent_index))
+                .ok_or_else(|| {
+                    format!(
+                        "{}: previous output {spent_txid}:{spent_index} not found",
+                        tx.txid
+                    )
+                })?
+            else {
+                return Err(format!(
+                    "{}: legacy input {input_index} references PQ output {spent_txid}:{spent_index}",
+                    tx.txid
+                )
+                .into());
+            };
+            if !indexable(script) {
+                continue;
+            }
+            lines.push(Line {
+                metadata: metadata.clone(),
+                key_kind: "legacy",
+                script: hex::encode(script),
+                kind: "spend",
+                pq: false,
+                height: height32,
+                transaction_index,
+                txid: tx.txid.clone(),
+                index: input_index as u32,
+                value: 0,
+                coinbase: false,
+                spent_txid: spent_txid.clone(),
+                spent_index: *spent_index,
+            });
+        }
+        // PQ spends are indexed right after all legacy inputs (including any
+        // non-indexable legacy inputs) to match `extract.rs` and `DisplayRecord.inputs`.
+        let legacy_input_count = u32::try_from(tx.inputs.len())?;
+        for (input_index, (spent_txid, spent_index)) in tx.pq_inputs.iter().enumerate() {
+            let PrevOut::Pq(pq_key) = prevouts
+                .get(&(spent_txid.clone(), *spent_index))
+                .ok_or_else(|| {
+                    format!(
+                        "{}: previous PQ output {spent_txid}:{spent_index} not found",
+                        tx.txid
+                    )
+                })?
+            else {
+                return Err(format!(
+                    "{}: PQ input {input_index} references legacy output {spent_txid}:{spent_index}",
+                    tx.txid
+                )
+                .into());
+            };
+            let combined_index = legacy_input_count
+                .checked_add(u32::try_from(input_index)?)
+                .ok_or("input index overflow")?;
+            lines.push(Line {
+                metadata: metadata.clone(),
+                key_kind: "pq",
+                script: hex::encode(pq_key),
+                kind: "spend",
+                pq: true,
+                height: height32,
+                transaction_index,
+                txid: tx.txid.clone(),
+                index: combined_index,
+                value: 0,
+                coinbase: false,
+                spent_txid: spent_txid.clone(),
+                spent_index: *spent_index,
+            });
+        }
+    }
+    Ok(lines)
+}
+
 /// Events at `height` as the node's verbose interface describes them.
 async fn node_lines(
     client: &NodeClient,
@@ -357,96 +648,25 @@ async fn node_lines(
         .collect::<Result<_, BoxError>>()?;
     let transactions = verbose_transactions(client, &txids, batch).await?;
 
-    // Outputs created in this block, then every earlier transaction the
-    // block's inputs reach back to.
-    let mut scripts: HashMap<(String, u32), (Vec<u8>, u64)> = HashMap::new();
+    // Outputs created in this block (legacy and PQ), then every earlier
+    // transaction the block's legacy or PQ inputs reach back to.
+    let mut prevouts: HashMap<(String, u32), PrevOut> = HashMap::new();
     for tx in &transactions {
-        for (index, (script, value)) in tx.outputs.iter().enumerate() {
-            scripts.insert((tx.txid.clone(), index as u32), (script.clone(), *value));
-        }
+        record_outputs(&mut prevouts, tx);
     }
     let wanted: BTreeSet<String> = transactions
         .iter()
-        .flat_map(|tx| tx.inputs.iter())
-        .filter(|(txid, index)| !scripts.contains_key(&(txid.clone(), *index)))
+        .flat_map(|tx| tx.inputs.iter().chain(tx.pq_inputs.iter()))
+        .filter(|(txid, index)| !prevouts.contains_key(&(txid.clone(), *index)))
         .map(|(txid, _)| txid.clone())
         .collect();
     let wanted: Vec<String> = wanted.into_iter().collect();
     let lookups = wanted.len() as u64;
     for tx in verbose_transactions(client, &wanted, batch).await? {
-        for (index, (script, value)) in tx.outputs.iter().enumerate() {
-            scripts.insert((tx.txid.clone(), index as u32), (script.clone(), *value));
-        }
+        record_outputs(&mut prevouts, &tx);
     }
 
-    let height32 = u32::try_from(height)?;
-    let mut lines = Vec::new();
-    for (transaction_index, tx) in transactions.iter().enumerate() {
-        let transaction_index = u16::try_from(transaction_index)?;
-        let input_value = tx.inputs.iter().try_fold(0i128, |sum, outpoint| {
-            let (_, value) = scripts.get(outpoint).ok_or("unresolved oracle prevout")?;
-            Ok::<_, BoxError>(sum + i128::from(*value))
-        })?;
-        let output_value: i128 = tx.outputs.iter().map(|(_, value)| i128::from(*value)).sum();
-        let fee = if tx.coinbase {
-            "not-applicable".to_string()
-        } else {
-            let fee = u64::try_from(input_value - output_value + tx.shielded_balance)?;
-            if fee > transparent_events::MAX_MONEY {
-                return Err("oracle fee exceeds monetary bound".into());
-            }
-            format!("exact:{fee}")
-        };
-        let metadata = include_metadata.then_some((
-            fee,
-            u32::try_from(tx.inputs.len())?,
-            tx.has_shielded_components,
-        ));
-        for (output_index, (script, value)) in tx.outputs.iter().enumerate() {
-            if !indexable(script) {
-                continue;
-            }
-            lines.push(Line {
-                metadata: metadata.clone(),
-                script: hex::encode(script),
-                kind: "receive",
-                height: height32,
-                transaction_index,
-                txid: tx.txid.clone(),
-                index: output_index as u32,
-                value: *value,
-                coinbase: tx.coinbase,
-                spent_txid: String::new(),
-                spent_index: 0,
-            });
-        }
-        for (input_index, (spent_txid, spent_index)) in tx.inputs.iter().enumerate() {
-            let (script, _) = scripts
-                .get(&(spent_txid.clone(), *spent_index))
-                .ok_or_else(|| {
-                    format!(
-                        "{}: previous output {spent_txid}:{spent_index} not found",
-                        tx.txid
-                    )
-                })?;
-            if !indexable(script) {
-                continue;
-            }
-            lines.push(Line {
-                metadata: metadata.clone(),
-                script: hex::encode(script),
-                kind: "spend",
-                height: height32,
-                transaction_index,
-                txid: tx.txid.clone(),
-                index: input_index as u32,
-                value: 0,
-                coinbase: false,
-                spent_txid: spent_txid.clone(),
-                spent_index: *spent_index,
-            });
-        }
-    }
+    let lines = build_block_lines(height, &transactions, &prevouts, include_metadata)?;
     Ok((hash, lines, lookups))
 }
 
@@ -550,7 +770,7 @@ async fn main() -> Result<(), BoxError> {
             .collect();
         let started = std::time::Instant::now();
         let (node_hash, node, lookups) =
-            node_lines(&client, *height, cli.batch, store.version() == 3).await?;
+            node_lines(&client, *height, cli.batch, store.version() >= 3).await?;
         let journal_hash = entry.block_hash.to_display_hex();
         let missing = only_in(&node, &journal);
         let extra = only_in(&journal, &node);
@@ -651,8 +871,10 @@ mod tests {
     fn multiset_difference_keeps_repetition() {
         let a = Line {
             metadata: None,
+            key_kind: "legacy",
             script: "aa".into(),
             kind: "receive",
+            pq: false,
             height: 1,
             transaction_index: 0,
             txid: "t".into(),
@@ -681,5 +903,127 @@ mod tests {
         assert!(tx.inputs.is_empty());
         assert_eq!(tx.outputs[0], (vec![0x76, 0xa9], 10_000_000));
         assert_eq!(tx.outputs[1], (vec![0x6a], 30_000_000));
+    }
+
+    #[test]
+    fn verbose_v7_coinbase_pq_and_explicit_fee_parse() {
+        let comm = "11".repeat(32);
+        let cb: serde_json::Value = serde_json::from_str(&format!(
+            r#"{{"txid":"cb","version":7,"vin":[],"vout":[{{"n":0,"valueZat":100,"scriptPubKey":{{"hex":"51"}}}}],
+                "pqvout":[{{"n":1,"valueZat":200,"format":0,"scheme":1,"commitment":"{comm}"}}],
+                "coinbase":{{"blockHeight":10}}}}"#
+        ))
+        .unwrap();
+        let cb_tx = parse_verbose(&cb).unwrap();
+        assert!(cb_tx.coinbase);
+        assert_eq!(cb_tx.v7_fee, None);
+        assert_eq!(cb_tx.pq_outputs.len(), 1);
+        assert_eq!(cb_tx.pq_outputs[0].0, 1);
+        assert_eq!(cb_tx.pq_outputs[0].2, 200);
+
+        let spend: serde_json::Value = serde_json::from_str(&format!(
+            r#"{{"txid":"sp","version":7,"vin":[],"vout":[],
+                "pqvin":[{{"txid":"cb","vout":1,"scriptSig":{{"hex":""}},"sequence":0}}],
+                "pqvout":[{{"n":0,"valueZat":150,"format":0,"scheme":1,"commitment":"{comm}"}}],
+                "valuePoolDeltas":[{{"bundleType":0,"bundleVariant":0,"valueZat":50}},
+                                   {{"bundleType":5,"bundleVariant":0,"valueZat":-10}},
+                                   {{"bundleType":6,"bundleVariant":0,"valueZat":-40}}]}}"#
+        ))
+        .unwrap();
+        let spend_tx = parse_verbose(&spend).unwrap();
+        assert!(!spend_tx.coinbase);
+        assert_eq!(spend_tx.v7_fee, Some(10));
+        assert_eq!(spend_tx.pq_inputs, vec![("cb".to_string(), 1)]);
+        assert_eq!(spend_tx.pq_outputs.len(), 1);
+
+        // LookupKey discriminator distinguishes legacy and PQ lines with identical raw bytes.
+        let pq_key = transparent_filter::LookupKey::pq(0, 1, [0x11; 32]);
+        let legacy_key = transparent_filter::LookupKey::Legacy(
+            transparent_filter::ScriptBytes::new(pq_key.raw_bytes().to_vec()),
+        );
+        let ev_legacy = TransparentEvent::Receive(transparent_events::ReceiveEvent {
+            metadata: None,
+            height: 10,
+            txid: transparent_events::Txid([1; 32]),
+            transaction_index: 0,
+            output_index: 0,
+            value: 1,
+            coinbase: false,
+            pq: false,
+        });
+        let ev_pq = TransparentEvent::Receive(transparent_events::ReceiveEvent {
+            metadata: None,
+            height: 10,
+            txid: transparent_events::Txid([1; 32]),
+            transaction_index: 0,
+            output_index: 0,
+            value: 1,
+            coinbase: false,
+            pq: true,
+        });
+        assert_ne!(
+            journal_line(&legacy_key, &ev_legacy),
+            journal_line(&pq_key, &ev_pq)
+        );
+    }
+
+    #[test]
+    fn mixed_legacy_and_pq_spend_indices_match_extractor() {
+        let comm_a = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20";
+        let comm_b = "201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a090807060504030201";
+        let funding: serde_json::Value = serde_json::from_str(&format!(
+            r#"{{"txid":"fund","version":7,"vin":[],"vout":[
+                    {{"n":0,"valueZat":10,"scriptPubKey":{{"hex":"6a"}}}},
+                    {{"n":1,"valueZat":90,"scriptPubKey":{{"hex":"51"}}}}
+                ],
+                "pqvout":[
+                    {{"n":2,"valueZat":200,"format":0,"scheme":1,"commitment":"{comm_a}"}},
+                    {{"n":3,"valueZat":300,"format":0,"scheme":1,"commitment":"{comm_b}"}}
+                ],
+                "coinbase":{{"blockHeight":10}}}}"#
+        ))
+        .unwrap();
+        let mixed: serde_json::Value = serde_json::from_str(&format!(
+            r#"{{"txid":"mix","version":7,
+                "vin":[
+                    {{"txid":"fund","vout":0}},
+                    {{"txid":"fund","vout":1}}
+                ],
+                "vout":[{{"n":0,"valueZat":50,"scriptPubKey":{{"hex":"52"}}}}],
+                "pqvin":[
+                    {{"txid":"fund","vout":2,"scriptSig":{{"hex":""}},"sequence":0}},
+                    {{"txid":"fund","vout":3,"scriptSig":{{"hex":""}},"sequence":0}}
+                ],
+                "pqvout":[{{"n":1,"valueZat":500,"format":0,"scheme":1,"commitment":"{comm_a}"}}],
+                "valuePoolDeltas":[
+                    {{"bundleType":0,"bundleVariant":0,"valueZat":50}},
+                    {{"bundleType":5,"bundleVariant":0,"valueZat":-50}}
+                ]}}"#
+        ))
+        .unwrap();
+        let fund_tx = parse_verbose(&funding).unwrap();
+        let mix_tx = parse_verbose(&mixed).unwrap();
+        let mut prevouts = HashMap::new();
+        record_outputs(&mut prevouts, &fund_tx);
+        record_outputs(&mut prevouts, &mix_tx);
+
+        let lines = build_block_lines(11, &[mix_tx], &prevouts, true).unwrap();
+        let spends: Vec<_> = lines.iter().filter(|l| l.kind == "spend").collect();
+        // Legacy input 0 is non-indexable (OP_RETURN), so only legacy input 1 is
+        // emitted, and PQ inputs 0 and 1 must take indices 2 and 3 (after all
+        // legacy inputs, including the skipped one).
+        assert_eq!(spends.len(), 3);
+        assert_eq!(spends[0].key_kind, "legacy");
+        assert_eq!(spends[0].index, 1);
+        assert_eq!(spends[0].spent_index, 1);
+        assert_eq!(spends[0].metadata, Some(("exact:50".to_string(), 4, false)));
+        assert_eq!(spends[1].key_kind, "pq");
+        assert_eq!(spends[1].script, format!("0001{comm_a}"));
+        assert_eq!(spends[1].index, 2);
+        assert_eq!(spends[1].spent_index, 2);
+        assert_eq!(spends[2].key_kind, "pq");
+        assert_eq!(spends[2].script, format!("0001{comm_b}"));
+        assert_eq!(spends[2].index, 3);
+        assert_eq!(spends[2].spent_index, 3);
     }
 }

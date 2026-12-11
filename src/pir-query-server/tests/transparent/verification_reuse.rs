@@ -67,6 +67,7 @@ fn events_through(last: u64) -> Vec<(ScriptBytes, TransparentEvent)> {
                 output_index: 0,
                 value: 1_000 + n,
                 coinbase: false,
+                pq: false,
             }),
         )
     };
@@ -125,7 +126,12 @@ fn write_revision(
                 events
                     .iter()
                     .filter(|(_, event)| u64::from(event.height()) == height)
-                    .cloned()
+                    .map(|(script, event)| {
+                        (
+                            transparent_filter::LookupKey::Legacy(script.clone()),
+                            *event,
+                        )
+                    })
                     .collect(),
             )
         })

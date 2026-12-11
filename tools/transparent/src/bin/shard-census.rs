@@ -1135,8 +1135,18 @@ choose parameters for a set that will be published"
             bucket_blocks = 0;
         }
 
+        let script_events: Vec<_> = events
+            .iter()
+            .map(|(k, e)| {
+                let bytes = k
+                    .to_table_key()
+                    .map(std::borrow::Cow::into_owned)
+                    .unwrap_or_else(|| k.raw_bytes().to_vec());
+                (transparent_filter::ScriptBytes::new(bytes), *e)
+            })
+            .collect();
         for (index, run) in runs.iter_mut().enumerate() {
-            let sealed = run.sealer.push_block(height, &events)?;
+            let sealed = run.sealer.push_block(height, &script_events)?;
             if index == 0 {
                 print_sample(&sealed, sample.as_ref());
             }
@@ -1276,7 +1286,17 @@ sweeps do not apply to it"
             bucket_events = 0;
             bucket_blocks = 0;
         }
-        let sealed = sealer.push_block(height, &events)?;
+        let script_events: Vec<_> = events
+            .iter()
+            .map(|(k, e)| {
+                let bytes = k
+                    .to_table_key()
+                    .map(std::borrow::Cow::into_owned)
+                    .unwrap_or_else(|| k.raw_bytes().to_vec());
+                (transparent_filter::ScriptBytes::new(bytes), *e)
+            })
+            .collect();
+        let sealed = sealer.push_block(height, &script_events)?;
         let into = if tier == 0 {
             &mut archive_shards
         } else {

@@ -24,7 +24,7 @@ use clap::Parser;
 use std::fs::{File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use transparent_events::{ReceiveEvent, SpendEvent, TransparentEvent, Txid, EVENT_BYTES};
+use transparent_events::{ReceiveEvent, SpendEvent, TransparentEvent, Txid};
 use transparent_shared::journal::events::EventStore;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -96,6 +96,7 @@ fn decode_v1(bytes: &[u8; V1_EVENT_BYTES]) -> Result<TransparentEvent, String> {
                 output_index: index,
                 value,
                 coinbase: flags & FLAG_COINBASE != 0,
+                pq: false,
             }))
         }
         1 => {
@@ -110,6 +111,7 @@ fn decode_v1(bytes: &[u8; V1_EVENT_BYTES]) -> Result<TransparentEvent, String> {
                 input_index: index,
                 spent_txid,
                 spent_output_index,
+                pq: false,
             }))
         }
         kind => Err(format!("unknown event kind {kind}")),
@@ -227,15 +229,19 @@ fn convert(cli: &Cli) -> Result<Summary, BoxError> {
             if u64::from(event.height()) != height {
                 return Err(format!("block {height} holds an event at {}", event.height()).into());
             }
-            let v2 = event.to_legacy_bytes();
-            if TransparentEvent::from_bytes(&v2)? != event {
-                return Err(format!("block {height}: v2 bytes do not round-trip").into());
+            let raw = event.to_bytes()?;
+            if TransparentEvent::from_bytes(&raw)? != event {
+                return Err(format!("block {height}: v4 bytes do not round-trip").into());
             }
+            let event_len = u16::try_from(raw.len())
+                .map_err(|_| format!("block {height}: event exceeds u16 length"))?;
+            writer.write_all(&[0u8])?;
             writer.write_all(&length.to_le_bytes())?;
             writer.write_all(&script)?;
-            writer.write_all(&v2)?;
+            writer.write_all(&event_len.to_le_bytes())?;
+            writer.write_all(&raw)?;
             read_at += (2 + script.len() + V1_EVENT_BYTES) as u64;
-            written += (2 + script.len() + EVENT_BYTES) as u64;
+            written += (1 + 2 + script.len() + 2 + raw.len()) as u64;
             events += 1;
         }
         blocks_out.write_all(&record[..32])?;
@@ -277,7 +283,7 @@ fn convert(cli: &Cli) -> Result<Summary, BoxError> {
     checkpoint.extend_from_slice(&(records.len() as u64).to_le_bytes());
     write_durable(&partial.join("checkpoint.bin"), &checkpoint)?;
     let meta = Meta {
-        version: 2,
+        version: transparent_shared::journal::events::STORE_VERSION,
         genesis_hash: meta.genesis_hash,
         start_height: meta.start_height,
     };
@@ -359,10 +365,17 @@ mod tests {
         bytes
     }
 
-    fn events_at(height: u32) -> Vec<(ScriptBytes, TransparentEvent)> {
+    fn events_at(
+        height: u32,
+    ) -> Vec<(
+        zakura_pir_protocol::transparent::filter::LookupKey,
+        TransparentEvent,
+    )> {
         (0..height % 3)
             .map(|i| {
-                let script = ScriptBytes::new(vec![0x76, 0xa9, height as u8, i as u8]);
+                let script = zakura_pir_protocol::transparent::filter::LookupKey::Legacy(
+                    ScriptBytes::new(vec![0x76, 0xa9, height as u8, i as u8]),
+                );
                 let event = if i % 2 == 0 {
                     TransparentEvent::Receive(ReceiveEvent {
                         metadata: None,
@@ -372,6 +385,7 @@ mod tests {
                         output_index: i,
                         value: u64::from(height) * 1_000 + u64::from(i),
                         coinbase: i == 0,
+                        pq: false,
                     })
                 } else {
                     TransparentEvent::Spend(SpendEvent {
@@ -382,6 +396,7 @@ mod tests {
                         input_index: i,
                         spent_txid: Txid([7; 32]),
                         spent_output_index: 3,
+                        pq: false,
                     })
                 };
                 (script, event)
@@ -400,9 +415,9 @@ mod tests {
             records.extend_from_slice(&[height as u8; 32]);
             records.extend_from_slice(&(events.len() as u64).to_le_bytes());
             records.extend_from_slice(&(at_block.len() as u64).to_le_bytes());
-            for (script, event) in at_block {
-                events.extend_from_slice(&(script.as_slice().len() as u16).to_le_bytes());
-                events.extend_from_slice(script.as_slice());
+            for (key, event) in at_block {
+                events.extend_from_slice(&(key.raw_bytes().len() as u16).to_le_bytes());
+                events.extend_from_slice(key.raw_bytes());
                 events.extend_from_slice(&encode_v1(&event));
             }
         }
@@ -463,10 +478,9 @@ mod tests {
         assert!(!dir.path().join("v2.partial").exists());
     }
 
-    /// The frozen converter retains 87-byte v2 records; the current v3 writer
-    /// frames its records differently but must recover the same legacy facts.
+    /// The converter writes v4 records matching direct EventStore::append_block bytes.
     #[test]
-    fn frozen_v2_bytes_and_v3_semantics_agree() {
+    fn converted_v4_bytes_and_direct_writer_agree() {
         let dir = tempfile::tempdir().unwrap();
         let from = dir.path().join("v1");
         write_v1(&from, 0, 20);
@@ -478,15 +492,9 @@ mod tests {
             through: Some(19),
         })
         .unwrap();
-        let mut expected = Vec::new();
-        let mut direct = EventStore::open(dir.path().join("v3"), "g", 0).unwrap();
+        let mut direct = EventStore::open(dir.path().join("v4"), "g", 0).unwrap();
         for height in 0..20u32 {
             let events = events_at(height);
-            for (script, event) in &events {
-                expected.extend_from_slice(&(script.as_slice().len() as u16).to_le_bytes());
-                expected.extend_from_slice(script.as_slice());
-                expected.extend_from_slice(&event.to_legacy_bytes());
-            }
             direct
                 .append_block(
                     u64::from(height),
@@ -498,10 +506,13 @@ mod tests {
         direct.commit().unwrap();
         assert_eq!(
             std::fs::read(converted.join("events.bin")).unwrap(),
-            expected
+            std::fs::read(dir.path().join("v4").join("events.bin")).unwrap()
         );
         let legacy = EventStore::open_existing(&converted).unwrap();
-        assert_eq!(legacy.version(), 2);
+        assert_eq!(
+            legacy.version(),
+            transparent_shared::journal::events::STORE_VERSION
+        );
         for height in 0..20u64 {
             assert_eq!(
                 legacy.events_at(height).unwrap(),

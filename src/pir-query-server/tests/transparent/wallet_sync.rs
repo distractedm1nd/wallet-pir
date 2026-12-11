@@ -97,6 +97,7 @@ fn chain() -> Vec<Vec<(ScriptBytes, TransparentEvent)>> {
             output_index: 0,
             value: 50_000,
             coinbase: false,
+            pq: false,
         }),
     );
     push(
@@ -110,6 +111,7 @@ fn chain() -> Vec<Vec<(ScriptBytes, TransparentEvent)>> {
             input_index: 0,
             spent_txid: txid(100),
             spent_output_index: 0,
+            pq: false,
         }),
     );
 
@@ -125,6 +127,7 @@ fn chain() -> Vec<Vec<(ScriptBytes, TransparentEvent)>> {
                 output_index: 0,
                 value: 7_000 + n as u64,
                 coinbase: false,
+                pq: false,
             }),
         );
     }
@@ -143,6 +146,7 @@ fn chain() -> Vec<Vec<(ScriptBytes, TransparentEvent)>> {
                 output_index: 0,
                 value: 11,
                 coinbase: false,
+                pq: false,
             }),
         );
     }
@@ -161,6 +165,7 @@ fn chain() -> Vec<Vec<(ScriptBytes, TransparentEvent)>> {
                     output_index: 0,
                     value: 1,
                     coinbase: false,
+                    pq: false,
                 }),
             );
         }
@@ -730,6 +735,7 @@ async fn scripts_sharing_a_row_still_cost_a_fetch_each() {
                     output_index: 0,
                     value: 500 + u64::from(i),
                     coinbase: false,
+                    pq: false,
                 }),
             ));
         }
@@ -950,6 +956,7 @@ async fn compact_local_outpoints_and_shared_tails_recover_over_native_pir() {
                 output_index: 3,
                 value: 123,
                 coinbase: false,
+                pq: false,
             }),
         ));
         events.push((
@@ -962,6 +969,7 @@ async fn compact_local_outpoints_and_shared_tails_recover_over_native_pir() {
                 input_index: 2,
                 spent_txid: received,
                 spent_output_index: 3,
+                pq: false,
             }),
         ));
     }
@@ -976,6 +984,7 @@ async fn compact_local_outpoints_and_shared_tails_recover_over_native_pir() {
                 output_index: 0,
                 value: 7,
                 coinbase: false,
+                pq: false,
             }),
         ));
     }
@@ -1029,6 +1038,7 @@ fn oversized_chain() -> Vec<Vec<(ScriptBytes, TransparentEvent)>> {
                     output_index: 0,
                     value: 100 + u64::from(i),
                     coinbase: false,
+                    pq: false,
                 }),
             ));
         }
@@ -1698,6 +1708,7 @@ async fn replaced_tail_recovers(filter_race: bool, concurrency: usize) {
             output_index: 0,
             value: 4_242,
             coinbase: false,
+            pq: false,
         }),
     ));
     let after_chain = before_chain;
@@ -2155,6 +2166,7 @@ async fn unhelpful_refresh_stops(corrupt_filter: bool, concurrency: usize) {
             output_index: 0,
             value: 11,
             coinbase: false,
+            pq: false,
         }),
     ));
     let stale_digest = map_before.shards[tail].manifest_digest.clone();
@@ -2345,6 +2357,7 @@ async fn a_choice_table_costs_one_query_per_script_whatever_the_script() {
                     output_index: 0,
                     value: 500 + u64::from(i),
                     coinbase: false,
+                    pq: false,
                 }),
             ));
         }
@@ -3454,6 +3467,7 @@ fn chain_with_a_long_oldest_run() -> Vec<Vec<(ScriptBytes, TransparentEvent)>> {
                 output_index: 0,
                 value: 13,
                 coinbase: false,
+                pq: false,
             }),
         ));
     }

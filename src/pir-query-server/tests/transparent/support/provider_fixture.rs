@@ -143,6 +143,7 @@ pub(crate) fn fixture_in(
                     output_index: 0,
                     value: 123456,
                     coinbase: false,
+                    pq: false,
                 }),
             )]
         } else {
@@ -157,6 +158,7 @@ pub(crate) fn fixture_in(
                         input_index: 0,
                         spent_txid: Txid([1; 32]),
                         spent_output_index: 0,
+                        pq: false,
                     }),
                 ),
                 (
@@ -169,6 +171,7 @@ pub(crate) fn fixture_in(
                         output_index: 0,
                         value: 42,
                         coinbase: false,
+                        pq: false,
                     }),
                 ),
             ]
@@ -184,6 +187,7 @@ pub(crate) fn fixture_in(
                     output_index: 0,
                     value: 7,
                     coinbase: false,
+                    pq: false,
                 }),
             ));
             events.push((
@@ -196,6 +200,7 @@ pub(crate) fn fixture_in(
                     input_index: 0,
                     spent_txid: Txid([4; 32]),
                     spent_output_index: 0,
+                    pq: false,
                 }),
             ));
         }

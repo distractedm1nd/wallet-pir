@@ -495,7 +495,7 @@ class HttpsRecentTests(unittest.IsolatedAsyncioTestCase):
                   'runtime_readiness': {'warm': warm, 'invalidated': invalidated},
                   'active_coverage': [dict(shard_id=s['shard_id'], manifest_digest=s['manifest_digest'],
                                            local=local or s['shard_id'] == 0, revoked=False) for s in self.map['shards']]}
-        init = dict(map_sha256=digest, covered_through=160, shards=2, schema='transparent-shard-v12',
+        init = dict(map_sha256=digest, covered_through=160, shards=2, schema='transparent-shard-v13',
                     **{k: self.map[k] for k in M.PROTOCOL_FIELDS})
         return status, init
 

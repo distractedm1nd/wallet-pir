@@ -22,7 +22,7 @@ use transparent_publisher::{
 use transparent_shared::journal::{display_journal::implied_events, events::EventStore};
 use zakura_pir_protocol::transparent::{
     events::{FeeState, ReceiveEvent, TransactionMetadata, TransparentEvent, Txid},
-    filter::{BlockHash, ScriptBytes},
+    filter::{BlockHash, LookupKey, ScriptBytes},
 };
 use zakura_pir_publisher::transparent::{
     display::{DisplaySealParams, TXID_2K8},
@@ -53,7 +53,7 @@ fn append(history: &Path, display: &Path, height: u64) {
         vec![]
     } else {
         vec![(
-            wallet(),
+            LookupKey::Legacy(wallet()),
             TransparentEvent::Receive(ReceiveEvent {
                 metadata: Some(TransactionMetadata {
                     fee: FeeState::Exact(1000),
@@ -66,12 +66,13 @@ fn append(history: &Path, display: &Path, height: u64) {
                 output_index: 0,
                 value: 50_000 + height,
                 coinbase: false,
+                pq: false,
             }),
         )]
     };
     if height == 1 {
         let mut other = events[0].clone();
-        other.0 = ScriptBytes::new(vec![0x51]);
+        other.0 = LookupKey::Legacy(ScriptBytes::new(vec![0x51]));
         if let TransparentEvent::Receive(event) = &mut other.1 {
             event.output_index = 1;
         }
@@ -343,10 +344,12 @@ async fn recovery(client: &Path, origin: &str, journal: &Path, ledger: &Ledger) 
     let source = EventStore::open_existing(journal).unwrap();
     let mut expected = Vec::new();
     for height in 0..=through {
-        for (script, event) in source.events_at(height).unwrap().unwrap() {
-            if script == wallet() {
-                if let TransparentEvent::Receive(e) = event {
-                    expected.push(serde_json::json!({"txid":e.txid.to_display_hex(),"index":e.output_index,"value":e.value,"script":hex::encode(script.as_slice()),"height":e.height,"coinbase":e.coinbase}));
+        for (key, event) in source.events_at(height).unwrap().unwrap() {
+            if let LookupKey::Legacy(script) = key {
+                if script == wallet() {
+                    if let TransparentEvent::Receive(e) = event {
+                        expected.push(serde_json::json!({"txid":e.txid.to_display_hex(),"index":e.output_index,"value":e.value,"script":hex::encode(script.as_slice()),"height":e.height,"coinbase":e.coinbase}));
+                    }
                 }
             }
         }
