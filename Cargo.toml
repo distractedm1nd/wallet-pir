@@ -43,14 +43,14 @@ inspiring = { git = "https://github.com/valargroup/ipir-sp", rev = "5ea080a3281a
 reinspiring = { git = "https://github.com/valargroup/ipir-sp", rev = "5ea080a3281a01c5459f585e0a1bbbde50ec2bd2" }
 simplepir-kernel = { git = "https://github.com/valargroup/ipir-sp", rev = "5ea080a3281a01c5459f585e0a1bbbde50ec2bd2" }
 
-# Wallet libraries pinned to zakura-core/wallet-libraries main (41fc65ca7c41,
-# including #518 ZIP 233 NSM display-v2x support).
-zakura-pir-protocol = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "41fc65ca7c4165524f1fac97f0b7df6445bee9ed" }
-zakura-pir-publisher = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "41fc65ca7c4165524f1fac97f0b7df6445bee9ed" }
-zakura-pir-query-server = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "41fc65ca7c4165524f1fac97f0b7df6445bee9ed" }
-zakura-pir-server-core = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "41fc65ca7c4165524f1fac97f0b7df6445bee9ed" }
-zakura-pir-client = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "41fc65ca7c4165524f1fac97f0b7df6445bee9ed" }
-zakura-filters = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "41fc65ca7c4165524f1fac97f0b7df6445bee9ed" }
+# Wallet libraries pinned to zcashlabs/wallet-libraries feat/pq-transparent-pir
+# (#548, rebased on 41fc65ca with #518 ZIP 233 NSM + Tier 2 transparent-shard-v13).
+zakura-pir-protocol = { git = "https://github.com/zcashlabs/wallet-libraries.git", rev = "e6f143effd109e6c0876716594f0441f7e898e9f" }
+zakura-pir-publisher = { git = "https://github.com/zcashlabs/wallet-libraries.git", rev = "e6f143effd109e6c0876716594f0441f7e898e9f" }
+zakura-pir-query-server = { git = "https://github.com/zcashlabs/wallet-libraries.git", rev = "e6f143effd109e6c0876716594f0441f7e898e9f" }
+zakura-pir-server-core = { git = "https://github.com/zcashlabs/wallet-libraries.git", rev = "e6f143effd109e6c0876716594f0441f7e898e9f" }
+zakura-pir-client = { git = "https://github.com/zcashlabs/wallet-libraries.git", rev = "e6f143effd109e6c0876716594f0441f7e898e9f" }
+zakura-filters = { git = "https://github.com/zcashlabs/wallet-libraries.git", rev = "e6f143effd109e6c0876716594f0441f7e898e9f" }
 
 # Redirect wallet-libraries' git Common dependencies to the published 7.0.0-rc.1
 # crates.io family that zakura v1.10.0 pins, keeping one Common source in Cargo.lock.

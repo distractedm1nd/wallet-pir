@@ -7,7 +7,7 @@ import json
 import sys
 from pathlib import Path
 
-SCHEMA = 'transparent-shard-v12'
+SCHEMA = 'transparent-shard-v13'
 
 
 def main():

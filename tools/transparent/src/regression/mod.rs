@@ -287,6 +287,7 @@ mod tests {
                     transparent_input_count: 1,
                     has_shielded_components: false,
                 }),
+                pq: false,
             });
         assert!(EventRecord::new(&[0x51], &invalid).is_err());
     }
@@ -302,6 +303,7 @@ mod tests {
             output_index: 0,
             value: 123,
             coinbase: true,
+            pq: false,
         });
         let spend = TransparentEvent::Spend(SpendEvent {
             metadata: None,
@@ -311,6 +313,7 @@ mod tests {
             input_index: 0,
             spent_txid: Txid([1; 32]),
             spent_output_index: 0,
+            pq: false,
         });
         let records = vec![
             EventRecord::new(&script, &spend).unwrap(),

@@ -115,8 +115,8 @@ pub fn publish_until(
     stop: &dyn Fn() -> bool,
 ) -> Result<transparent_filter::ShardMap, BoxError> {
     let stopped = || -> BoxError { Box::new(transparent_shared::publication::Stopped) };
-    if store.journal_version() != 3 {
-        return Err("v12 publication requires a v3 journal with transaction metadata".into());
+    if store.journal_version() != transparent_shared::journal::events::STORE_VERSION {
+        return Err("v13 publication requires a v4 journal with lookup-keyed events".into());
     }
     let started = std::time::Instant::now();
     let Some(journal_end) = store.covered_through() else {
@@ -1022,7 +1022,7 @@ mod tests {
     fn block(store: &mut EventStore, h: u64, tag: u8) {
         use transparent_events::{ReceiveEvent, TransparentEvent};
         let events = vec![(
-            ScriptBytes::new(vec![0x51, tag]),
+            transparent_filter::LookupKey::Legacy(ScriptBytes::new(vec![0x51, tag])),
             TransparentEvent::Receive(ReceiveEvent {
                 metadata: Some(transparent_events::TransactionMetadata {
                     fee: transparent_events::FeeState::Exact(0),
@@ -1035,6 +1035,7 @@ mod tests {
                 output_index: 0,
                 value: 100,
                 coinbase: false,
+                pq: false,
             }),
         )];
         store

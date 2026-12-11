@@ -661,6 +661,7 @@ mod seed_tests {
             output_index: 0,
             value: 7,
             coinbase: false,
+            pq: false,
         });
         let spend = TransparentEvent::Spend(SpendEvent {
             metadata: None,
@@ -670,6 +671,7 @@ mod seed_tests {
             input_index: 0,
             spent_txid: Txid([3; 32]),
             spent_output_index: 0,
+            pq: false,
         });
         let mut events = Vec::new();
         let mut blocks = Vec::new();
