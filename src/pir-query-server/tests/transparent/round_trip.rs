@@ -81,6 +81,7 @@ fn publish(dir: &Path) -> ShardMap {
                             output_index: i,
                             value: 1_000 + u64::from(i),
                             coinbase: false,
+                            pq: false,
                         },
                     ),
                 ));

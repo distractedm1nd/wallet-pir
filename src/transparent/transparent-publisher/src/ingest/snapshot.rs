@@ -10,7 +10,7 @@ use crate::BoxError;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use transparent_events::TransparentEvent;
-use transparent_filter::{ScriptBytes, ShardMap};
+use transparent_filter::{LookupKey, ShardMap};
 use transparent_shared::journal::events::{BlockEntry, EventStore, EventStoreError};
 
 /// Snapshot only rebuilt event rows plus the endpoint hashes used to establish
@@ -108,7 +108,7 @@ impl Journal for Snapshot {
     fn events_at(
         &self,
         h: u64,
-    ) -> Result<Option<Vec<(ScriptBytes, TransparentEvent)>>, EventStoreError> {
+    ) -> Result<Option<Vec<(LookupKey, TransparentEvent)>>, EventStoreError> {
         if h < self.events_first {
             return Ok(None);
         }
@@ -139,13 +139,6 @@ impl Journal for Snapshot {
                     entry.block_hash,
                 )?,
             );
-            if self.journal_version == 2 {
-                transparent_shared::journal::display_journal::restore_metadata(
-                    &self.display_dir,
-                    entry.block_hash,
-                    events,
-                )?;
-            }
         }
         Ok(events)
     }

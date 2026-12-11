@@ -54,6 +54,7 @@ fn main() {
                         output_index: 0,
                         value: 1_000 + n,
                         coinbase: false,
+                        pq: false,
                     }),
                 )
             })

@@ -4384,7 +4384,7 @@ dependencies = [
 [[package]]
 name = "zakura-filters"
 version = "0.0.1-rc1"
-source = "git+https://github.com/zcashlabs/wallet-libraries.git?rev=30e1bec90628cd5f460b67a837a9ebb439aaab2b#30e1bec90628cd5f460b67a837a9ebb439aaab2b"
+source = "git+https://github.com/zcashlabs/wallet-libraries.git?rev=ead5b83e796c3ffc20cc2f55680c2f18c1563f51#ead5b83e796c3ffc20cc2f55680c2f18c1563f51"
 dependencies = [
  "siphasher",
 ]
@@ -4590,7 +4590,7 @@ dependencies = [
 [[package]]
 name = "zakura-pir-client"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/zcashlabs/wallet-libraries.git?rev=30e1bec90628cd5f460b67a837a9ebb439aaab2b#30e1bec90628cd5f460b67a837a9ebb439aaab2b"
+source = "git+https://github.com/zcashlabs/wallet-libraries.git?rev=ead5b83e796c3ffc20cc2f55680c2f18c1563f51#ead5b83e796c3ffc20cc2f55680c2f18c1563f51"
 dependencies = [
  "base64",
  "futures-util",
@@ -4621,7 +4621,7 @@ dependencies = [
 [[package]]
 name = "zakura-pir-protocol"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/zcashlabs/wallet-libraries.git?rev=30e1bec90628cd5f460b67a837a9ebb439aaab2b#30e1bec90628cd5f460b67a837a9ebb439aaab2b"
+source = "git+https://github.com/zcashlabs/wallet-libraries.git?rev=ead5b83e796c3ffc20cc2f55680c2f18c1563f51#ead5b83e796c3ffc20cc2f55680c2f18c1563f51"
 dependencies = [
  "base64",
  "hex",
@@ -4645,7 +4645,7 @@ dependencies = [
 [[package]]
 name = "zakura-pir-publisher"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/zcashlabs/wallet-libraries.git?rev=30e1bec90628cd5f460b67a837a9ebb439aaab2b#30e1bec90628cd5f460b67a837a9ebb439aaab2b"
+source = "git+https://github.com/zcashlabs/wallet-libraries.git?rev=ead5b83e796c3ffc20cc2f55680c2f18c1563f51#ead5b83e796c3ffc20cc2f55680c2f18c1563f51"
 dependencies = [
  "hex",
  "incrementalmerkletree",
@@ -4659,7 +4659,7 @@ dependencies = [
 [[package]]
 name = "zakura-pir-query-server"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/zcashlabs/wallet-libraries.git?rev=30e1bec90628cd5f460b67a837a9ebb439aaab2b#30e1bec90628cd5f460b67a837a9ebb439aaab2b"
+source = "git+https://github.com/zcashlabs/wallet-libraries.git?rev=ead5b83e796c3ffc20cc2f55680c2f18c1563f51#ead5b83e796c3ffc20cc2f55680c2f18c1563f51"
 dependencies = [
  "rayon",
  "reinspiring",
@@ -4671,7 +4671,7 @@ dependencies = [
 [[package]]
 name = "zakura-pir-server-core"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/zcashlabs/wallet-libraries.git?rev=30e1bec90628cd5f460b67a837a9ebb439aaab2b#30e1bec90628cd5f460b67a837a9ebb439aaab2b"
+source = "git+https://github.com/zcashlabs/wallet-libraries.git?rev=ead5b83e796c3ffc20cc2f55680c2f18c1563f51#ead5b83e796c3ffc20cc2f55680c2f18c1563f51"
 dependencies = [
  "rayon",
  "reinspiring",
@@ -4938,7 +4938,7 @@ dependencies = [
 [[package]]
 name = "zakura-transaction-wire"
 version = "0.1.0"
-source = "git+https://github.com/zcashlabs/wallet-libraries.git?rev=30e1bec90628cd5f460b67a837a9ebb439aaab2b#30e1bec90628cd5f460b67a837a9ebb439aaab2b"
+source = "git+https://github.com/zcashlabs/wallet-libraries.git?rev=ead5b83e796c3ffc20cc2f55680c2f18c1563f51#ead5b83e796c3ffc20cc2f55680c2f18c1563f51"
 dependencies = [
  "blake2b_simd",
  "sha2 0.10.9",
