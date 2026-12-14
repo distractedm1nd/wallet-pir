@@ -1,92 +1,133 @@
 # Transparent PIR deployment
 
-Accepted target: 2026-09-07. Implement and validate through [remaining work](remaining-work.md). Live state is recorded only in [status](status.md). This supersedes the nine-small-archive-worker plan and the single-global-geometry proposals.
+## Bootstrap Transparent History v13
 
-If an unstaged cutover loses its captured publication to predecessor collection,
-`schema-reconcile-plan` and `schema-reconcile-preflight` can bind one newer,
-already warm v10 map on every original worker to the original transaction and
-recipe digest. `schema-reconcile-deploy --expect-plan-sha256 <reviewed-digest>`
-retains the displaced coordinator activation records and prior destination
-bytes, then runs guarded private HTTP, reopened SQLite, and both canonical HTTPS
-proofs before resuming predecessor load. It accepts only the original captured
-namespace and complete pinned predecessor fleet; it cannot install v11 or choose
-arbitrary source files. A partial adoption refuses replay. Successful newer
-revision recovery is recorded as `reconciled-v10`, preserving the original failed
-rollback and any missed recovery deadline. It does not satisfy rollback timing
-acceptance; a fresh coherent baseline and actual rollback rehearsal remain
-required before final qualification.
+Start with an empty journal and publication root. History reads journal v4
+(`key_kind || key_len || key_bytes`) and publishes `transparent-shard-v13`
+with `FLAG_PQ`. It rejects older journals and shard manifests. Use matching
+wallets and new query-server state and cache directories. See [status](status.md)
+for live state and [remaining work](remaining-work.md) for open gates.
 
-Fresh schema captures protect each named collector-owned publication generation
-with hard links in a private sibling outside the controller and worker collection
-roots, on the original filesystem. Completion binds the captured map checksum
-and full file inode/size/mode/ownership/mtime inventory. This protects immutable
-tables against unlink collection; native table verification remains required.
-Rollback validates the entire baseline and protection before reconstructing a
-missing generation. Changed generations, links, special files and unfinished
-restore directories refuse recovery. Coordinator authority remains stopped until
-every restored worker proves the captured exact assignment, then private proof
-waits for the guarded predecessor authority endpoint.
+### Build and ingest from genesis
 
-Product input staging pins the reviewed generations before the long native
-preflight, using the input-preparation owner and each worker's remote owner and
-lock. This changes only private retention links. Capture then derives the actual
-active generation from the independently copied activation records after writers
-are quiet, and protects that generation as well if publication advanced during
-preflight. The complete baseline binds those additional generations to the copied
-records. An older protected child alone cannot satisfy a worker's captured active
-identity. Unfinished pins refuse reuse; unknown remote outcomes require owner
-observation and explicit reconciliation before another staging attempt.
+Pin the reviewed source commit and merged wallet-libraries revisions. Use a
+mainnet archive node that retains raw transactions and transparent indexes.
+Build against the node's Zakura revision. Set `STATE` to its cache root,
+`COOKIE` to its RPC cookie file and `RPC` to its RPC URL. Pick a finalized
+height `ANCHOR`. Record its hash and header time independently at the node.
+Check free space for the journal, publication and subsequent revisions on the
+actual filesystems. Keep a single writer per journal.
 
-After capture and before withdrawal, the coordinator compares every captured
-worker's exact warm map and assignment checksum to its protected native map and
-coordinator activation target. It independently checks genesis and every current
-and retained advertised anchor against the node. A mismatch fails preservation
-before v11 staging. Rollback allocates 60/140/300/100/140 seconds to withdrawal,
-restore, cold-cache/private verification, reopen and public verification,
-respectively: 740 seconds total, within the 900-second recovery ceiling.
+```sh
+set -eu
+SHA=$(git rev-parse HEAD)
+JOURNAL=/srv/transparent-activity/full-v4/journal
+ROOT=/srv/transparent-activity/full-v13/publications
+PUBLICATION="$ROOT/initial-$ANCHOR"
+REPORTS="/srv/transparent-activity/full-v13/checks-$ANCHOR"
+mkdir -p "$ROOT"
+mkdir "$REPORTS"
+cargo build --locked --release -p pir-publisher -p transparent-tools \
+  --features pir-publisher/rocksdb-reader,pir-publisher/transparent-detail,transparent-tools/rocksdb-reader \
+  --bin pir-publisher --bin shard-cutoff --bin event-spotcheck --bin shard-verify --bin quality-canary
+export PATH="$PWD/target/release:$PATH"
+pir-publisher ingest-events --state-dir "$STATE" --data-dir "$JOURNAL" \
+  --start-height 0 --stop-height "$ANCHOR"
+```
 
-Candidate worker runtime caches are prepared within the guarded staging phase,
-using only the installed checksum-bound worker unit and reviewed active map,
-assignment and binary. The predecessor worker is stopped first. Preparation
-has a 1200-second bound within the existing 1800-second staging phase, checks
-host memory and disk availability at or above 20 percent, rejects OOM/restarts,
-and reads persistence counters from the bounded native readiness cache object,
-rejecting duplicate/missing/malformed fields. It waits for native warm completion
-with zero cache-write failures and pending writes. It then stops the candidate under the same remote owner and lock,
-retaining disk caches. Missing observations, foreign identity or interrupted
-owners refuse progress. Preparation never reopens routes or qualifies serving;
-subsequent activation still performs its independent 300-second exact warm proof,
-installed setup checks and private/both canonical encrypted-query proofs.
-Rollback deadlines and resource floors are unchanged.
+Always pass `--start-height 0`, including when resuming a checkpoint.
+The CLI defaults to Ironwood activation. If you run Transaction Details,
+repeat the ingest with `--txid-display` and a separate fresh `--data-dir`.
+Its controller needs its own v4 journal and display sidecars.
 
-Public recovery now runs two independent native client proofs with separate
-reopened SQLite stores, using each canonical origin as the encrypted query
-origin in turn. A successful metadata request or filter request alone does not
-qualify that origin's setup and query path. Both client results must pass before
-the public proof receipt is recorded; either failure withdraws both origins.
+### Check events and publish both tiers
 
-After a completed adoption, an ordinary `verify-rollback` failure may use
-`schema-reconcile-resume-plan` / `schema-reconcile-resume-preflight` /
-`schema-reconcile-resume-deploy`. The `--map-sha256` argument binds the original
-adoption plan digest in this mode; deploy additionally binds the new preflight
-digest. Resume verifies retained adoption completion, preserved prior bytes,
-the complete current canonical predecessor fleet and the accepted adoption
-anchor. It executes only the final private proof, reopen, and public proof
-phases, without replaying restoration. Partial installation, uncertain remote
-outcomes, and failures in other phases refuse this path.
+Set `HEIGHTS` to comma-separated heights for known spends and outputs.
+Include PQ activity, v7 explicit fees, shielded balances and NSM burns where
+the chain has them. Record absent cases and run them in the PQ test campaign.
+Stop on any mismatch or change to the pinned anchor. Keep the six-month
+boundary from `cutoff.height` for this publication lineage.
 
-If private proof stopped predecessor authority, use the closed
-`schema-reconcile-resume-prepare-plan` / `schema-reconcile-resume-prepare-preflight`
-/ `schema-reconcile-resume-prepare-deploy` path first. It checks the retained
-current publication, manifests, every pinned warm worker and canonical anchor
-without requiring the stopped authority HTTP endpoint. It derives the private
-relay from the checksum-bound captured fleet's internal listener and requires
-the same captured router IP. Only captured predecessor filter and authority
-units may start; public origins remain guarded. Preparation is recorded
-separately and is not client acceptance. Then run the ordinary closed resume
-proof. An uncertain preparation refuses further actions until
-`schema-reconcile-resume-prepare-reconcile` observes its owner gone and either
-its exact completion receipt or complete coordinator quiescence.
+```sh
+event-spotcheck --data-dir "$JOURNAL" --through "$ANCHOR" --heights "$HEIGHTS" \
+  --zakura-rpc-url "$RPC" --zakura-cookie "$COOKIE" --source-sha "$SHA" \
+  --out "$REPORTS/spotcheck.json"
+shard-cutoff --data-dir "$JOURNAL" --state-dir "$STATE" --anchor-height "$ANCHOR" \
+  --months 6 --archive-geometry decoupled-32k-32k --source-sha "$SHA" \
+  --out "$REPORTS/cutoff.json"
+RECENT=$(jq -er .cutoff.height "$REPORTS/cutoff.json")
+pir-publisher publish-history --data-dir "$JOURNAL" --output "$PUBLICATION" \
+  --through "$ANCHOR" --recent-from "$RECENT" --recent-geometry decoupled-2k-8k \
+  --archive-geometry decoupled-32k-32k --range-profile zcash-transparent-range-v2 \
+  --directory-choice all --zakura-rpc-url "$RPC" --zakura-cookie "$COOKIE" \
+  --source-sha "$SHA" --record "$REPORTS/publication.json"
+shard-verify --shard-dir "$PUBLICATION" --publication "$REPORTS/publication.json" \
+  --expect-start 0 --expect-through "$ANCHOR" --expect-recent-from "$RECENT" \
+  --expect-recent-geometry decoupled-2k-8k --expect-archive-geometry decoupled-32k-32k \
+  --data-dir "$JOURNAL" --rebuild-all --out "$REPORTS/verification.json"
+```
+
+Confirm that the publication record matches the node's anchor hash. Check
+the schema in each `<manifest_digest>/manifest.json`. The map `shards.json`
+has no schema field. Keep the verified publication immutable.
+
+### Qualify the mainnet probe
+
+The repository still contains the captured v12 mainnet oracle. Replace it
+only from the first verified mainnet v13 publication with sealed directories
+and pages in both tiers. Do not release a v13 deploy bundle until this passes.
+
+```sh
+CANDIDATE="$REPORTS/transparent-history.json"
+python3 tools/transparent/scripts/activity-query-fixture.py \
+  --shard-dir "$PUBLICATION" --representative --out "$CANDIDATE"
+python3 tools/enhance/scripts/transparent-canary-pins.py \
+  --fixture "$CANDIDATE" --shard-map "$PUBLICATION/shards.json" \
+  --rpc-url "$RPC" --cookie "$COOKIE" >"$REPORTS/pins.json"
+cat "$REPORTS/pins.json"
+```
+
+The exporter verifies the file length and SHA-256 of each selected segment.
+It chooses one occupied sealed table per traffic group and keeps the encoded
+fixture below the validator's 2 MiB input limit. The validator checks each
+revision against the map and checks the highest selected terminal block
+against the node. Review the four tables, hashes and anchor. Copy the candidate
+to `tools/deploy/probe/transparent-history.json` and commit it. Publish that
+commit as the release. Never derive expected bytes from a query-server answer.
+
+### Deploy and check the first release
+
+1. Set `transparent_history.data_dir`, `publication_root` and
+   `initial_publication` to the fresh paths. Check the publisher and each query
+   server with `--config <file> --check`. Point each host's `pirctl` probe at
+   its local listener. Confirm the archive upstream can serve recent replicas.
+2. Rehearse startup and failed verification in staging. For the approved
+   release, run `tools/deploy/pir-deploy --cold product transparent <release-sha> --breaking`.
+   The fleet lease covers the publisher and then the unified and Transparent
+   query hosts. Use `--cold all <release-sha>` for a coordinated all-product
+   rollout if Transaction Details also needs its first release.
+3. Require local verification on every host and the final public probe.
+   Run the canary against the Transparent origin with the pins from the node.
+
+   ```sh
+   quality-canary --url "$ORIGIN" --fixture "$CANDIDATE" --all \
+     --fixture-sha256 "$(jq -er .fixture_sha256 "$REPORTS/pins.json")" \
+     --anchor-height "$(jq -er .anchor_height "$REPORTS/pins.json")" \
+     --anchor-hash "$(jq -er .anchor_hash "$REPORTS/pins.json")" \
+     --rpc-url "$RPC" --cookie "$COOKIE"
+   ```
+
+4. Retarget the independent canary with
+   `tools/enhance/scripts/retarget-transparent-quality.py`. Check
+   [monitoring](../enhance/observability-alerting.md), wallet recovery and
+   tail publication before admitting traffic. Record the release, map, probe
+   and anchor hashes with the qualification results.
+
+On failure, withdraw History from routing. Preserve logs and verified data.
+A release symlink rollback leaves external configuration and data in place.
+Restore a consistent v13 release, configuration, publication and probe under
+the fleet lease. Repeat verification before reopening. For subsequent compatible
+updates, run the [operator guide](../operations.md) dry run first.
 
 ## Node RPC policy
 
@@ -94,10 +135,10 @@ The JSON-RPC path uses the server-only `zakura-server-chain` adapter
 (`src/shared/pir-chain`). It reads the RPC cookie when constructed, maps HTTP 401 to an invalid
 cookie, and allows 120 seconds for the whole request, including connecting and
 reading the body. There is no separate connection timeout. The whole response,
-including a batch, is limited to 64 MiB with or without Content-Length. Valid
-large historical-transaction batches can exceed this cap and fail; there is no
-automatic retry, splitting or endpoint fallback. Valid batch replies are matched
-by integer ID and returned in request order. Chain interpretation, canonical
+including a batch, is limited to 64 MiB with or without Content-Length. The
+prevout readers halve an oversized batch until a prefix fits. They fail if
+one transaction exceeds the limit. The client matches replies by integer ID
+and returns them in request order. Chain interpretation, canonical
 checks and the direct RocksDB reader remain in that chain adapter.
 These source policies do not identify the release currently deployed.
 
@@ -106,13 +147,11 @@ These source policies do not identify the release currently deployed.
 | Parameter | Recent | Archive |
 |---|---|---|
 | Initial range | From the start of the archive shard open six calendar months before the pinned anchor time | Genesis through block before recent range, in sealed full shards |
-| Selected profile | `recent-4k-8k` | `archive-wide` |
-| Directory/page rows | 4096 / 8192 | 32768 / 65536 |
-| Row bytes; inline events | 4096; 2 | 4096; 2 |
-| V10 seal target:capacity (directory bytes) | `14366428:16760832` | `114931420:134086656` |
-| V10 absolute script target:capacity | `203630:237568` | `1629038:1900544` |
-| Page-row target:capacity | `7936:8192` | `63488:65536` |
-| Workers | 2 full recent replicas | 1 static owner holding every archive shard (0–76) |
+| Selected profile | `decoupled-2k-8k` | `decoupled-32k-32k` |
+| Directory / page rows | 2,048 / 8,192 | 32,768 / 32,768 |
+| Bytes per row | 4,096 | 4,096 |
+| Inline events per entry | 2 | 2 |
+| Workers | 2 full recent replicas | 1 static owner holding every archive shard |
 | Host target | 4 vCPU / 8 GiB | 8 vCPU / 64 GiB, memory optimized (`m-8vcpu-64gb`) |
 | Runtime cache (RAM) | 5 GiB = 5368709120 bytes | 48 GiB = 51539607552 bytes |
 | Runtime cache (disk limit) | 10 GiB = 10737418240 bytes | 96 GiB = 103079215104 bytes |
@@ -179,65 +218,10 @@ scaler. The schema recipe does not manage the actuator's units, so a rollback
 would leave an actuator pointed at the wrong schema. Keep the actuator disabled
 and the scaler in `observe` until the recipe covers the actuator.
 
-## Geometry and schema cutovers
-
-Use `recent-4k-8k` (4096 directory / 8192 page rows) for the recent tier and
-`archive-wide` for archive. `recent-4k` continues to mean 4096 / 4096; do not
-change an existing profile's meaning. The v10 targets above derive from
-`SealPolicy::for_geometry` plus the directory-byte limit: reserve one seventh
-of directory bytes and one thirty-second of page rows. The absolute script
-limit is independent; reaching it is not proof that variable entries fit.
-
-The compact schema reuses the unchanged version-2 journal at
-`/srv/zakura/transparent-event-data-v2`. Publish into a separate lineage, with
-matching clients and a new pending-page context; never reinterpret v9 bytes or
-resume its pending pages against new shard identifiers. Actual-table native
-correctness certificates and public recovery checks are required in addition
-to the storage census. [Status](status.md) records the SSH v10 rollout.
-
-A schema cutover runs the fixed-publication rollout with
-`TRANSPARENT_SCHEMA_CUTOVER=true` and `TRANSPARENT_DEFER_PUBLIC_VERIFY=true`,
-then the publisher deployment in shadow and activate. Public metadata is
-withdrawn during the switch. Keep schema caches separate using
-`TRANSPARENT_RUNTIME_CACHE_DIR`; later deployments preserve the installed path.
-The old live collector must not prune the candidate cache, and the new collector
-must not prune rollback data. Preserve the old publication root, active records,
-units, binaries and cache outside the new collector's namespace.
-
-Place the initial publication within the live publication's writable parent,
-or verify equivalent hard-link behavior inside the controller's systemd sandbox.
-A read-only source mount can make hard linking fail and silently cause a full
-copy on each revision. Measure free space on the actual target filesystem,
-including resolved symlinks, before allocating the candidate and rollback copies.
-
-Do not publish `archive-32k` as the selected target: uniform-chain evidence favors `archive-wide`. Preserve the tested registry entry for compatibility/research. Geometry fallback is an explicit decision with re-census, storage, client and capacity review; never silently rewrite an already published profile.
-
-### Schema v12 to v13 direct cutover
-
-`transparent-shard-v13` changes packed event flags (`FLAG_PQ`) and uses the version-4 event journal (`key_kind || key_len || key_bytes`). Earlier `v12` shard bytes and `v2`/`v3` journals are refused rather than converted in place.
-
-Because `pirctl check <component> <sha>` (`pir-deploy --dry-run`) runs the candidate release's bundled `pir-probe` (`quality-canary --fixture fixtures/transparent-history.json`) against the **currently serving** service while `pirctl verify <component>` runs it against the **restarted** service—and `quality-canary` requires exact schema and manifest-revision agreement—a `v12` fixture fails post-restart verification on `v13`, whereas a `v13` fixture fails `pirctl check` against a still-serving `v12` query server. Use this fleet-level direct cutover sequence (and rehearse a failed verification and rollback on staging first):
-
-1. **Preserve `v12` state and confirm baseline.** Keep the running `v12` event journal(s), `v12` publication root, query-server `shard_dir`/cache directories, config files, and the checked-in `v12` `tools/deploy/probe/transparent-history.json` untouched while the fleet serves `v12`. Verify the live `v12` fleet with `pir-deploy status` and `pir-deploy --dry-run all <current-v12-sha>`. Note: serving `v13` in-place under `/v2/` breaks `v12` wallets (`manifest.rs` enforces exact schema equality); confirm that client upgrade/cutover is coordinated (or serve `v13` under a new API prefix per `docs/transparent/architecture.md#api-versions`).
-2. **Prepare `v4` journals and build the initial `v13` publication offline.** On a fresh sibling layout (leaving the live `v12` publisher advancing uninterrupted), build the `v13` `pir-publisher` binary with `--features transparent-history,transparent-detail,rocksdb-reader` (note: `ingest-events` requires `rocksdb-reader`, which is not enabled in the default release binary, and an archive Zakura DB `v35` at `state/v35/mainnet`). Re-ingest fresh `v4` event journal(s) explicitly from `--start-height 0` (`ingest-events` otherwise defaults to `3_428_143`, which History refuses at startup) for History (`data_dir`) and—when Transaction Details is enabled alongside History—for Transaction Details with `--txid-display` (a separate multi-hour ingest; `tx_detail` opens its own journal and refuses `v2`/`v3`, and `--breaking` does not automatically roll the `txid` group). Build the initial sealed `v13` publication into a **fresh** sibling directory (do not pass a `v12` `--previous` directory; `publication.rs` rejects any reused manifest whose schema != `transparent-shard-v13`) with both decoupled geometries (`decoupled-32k-32k` archive and `decoupled-2k-8k` recent plus `--recent-from` cutoff) so all four `(geometry, table)` probe groups exist. Verify that every sealed shard's `<manifest_digest>/manifest.json` reports `"schema": "transparent-shard-v13"` (`shards.json` itself has no `schema` field).
-3. **Export, validate, and commit the `v13` probe fixture before fleet rollout.** Run `activity-query-fixture.py` directly against that offline sealed `v13` publication directory (`--out` uses exclusive create):
-   `python3 tools/transparent/scripts/activity-query-fixture.py --shard-dir <initial-v13-publication> --out /tmp/transparent-history-v13.json`
-   Select representative sealed entries covering all four `(geometry, table)` groups (`decoupled-32k-32k` and `decoupled-2k-8k`, `directory` and `pages-*`) into `tools/deploy/probe/transparent-history.json`, and validate four-group coverage, map consistency, and canonical node anchor before building the release:
-   `python3 tools/enhance/scripts/transparent-canary-pins.py --fixture tools/deploy/probe/transparent-history.json --shard-map <initial-v13-publication>/shards.json --rpc-url <rpc-url> --cookie <cookie>`
-   Commit the validated `v13` fixture and publish the cutover release (`<v13-probe-sha>`). **Do not deploy other products from a `v13` SHA while `transparent-history.json` is still `v12`**: `pir-deploy`'s final `public_probe` runs `quality-canary`, which fails against both `v12` and `v13` servers when the bundled fixture schema mismatches the compiled `v13` binary.
-4. **Cut over the fleet under the deploy lease.**
-   - Before switching, validate the staged `v13` publisher and query-server configs (`pir-publisher --config ... --check` and `pir-query-server --config ... --check`) pointing at the fresh `v4` journal(s), fresh `v13` `publication_root`/`initial_publication`, and fresh `v13` `shard_dir`/cache paths while keeping timestamped backups of all `v12` configs. Do not run `pir-deploy --dry-run` with `<v13-probe-sha>` against the live `v12` fleet (`pirctl check` probes `v12` with the `v13` fixture and fails on schema mismatch).
-   - Quiesce Transparent query pollers before switching publication generations (in either direction) so a `v13` query server cannot observe and persist a `v12` publisher's higher distribution revision in its `v13` state directory. Ensure each query host's `pirctl` `probe=` target addresses that host's local listener (not a shared router still backed by un-upgraded `v12` peers), and roll archive-capable hosts before dependent recent-only hosts.
-   - Note that `pirctl deploy <component> <sha>`'s automatic rollback switches only the release symlink and restarts the unit while leaving external config and data paths unchanged—so a failed verification after editing configs in place can restart the `v12` binary against `v13` paths. Keep `v12` configs backed up and handle any failed cutover through the coordinated rollback in Step 6.
-   - Switch publisher and query-server configs to the staged `v13` configs and run the coordinated fleet cutover under the deploy lease:
-     `pir-deploy --cold product transparent <v13-probe-sha> --breaking` (or `pir-deploy --cold all <v13-probe-sha>`).
-     Non-dry-run `pir-deploy` holds the fleet lease, skips `pirctl check`, rolls `publisher` first and then `unified` + `transparent` query hosts with post-restart `pirctl verify` against the `v13` probe, and finishes with `public_probe` against the `v13` public endpoints.
-5. **Verify all four geometry/table groups and retarget monitoring.** Run:
-   `quality-canary --url <v13-origin> --fixture tools/deploy/probe/transparent-history.json --fixture-sha256 "$(sha256sum tools/deploy/probe/transparent-history.json | cut -d' ' -f1)" --all --skip-chain-check`
-   (`--all` queries every table present in the fixture; Step 3's `transparent-canary-pins.py` check guarantees all four groups are present.) Retarget `pir-monitor` / APM canary pins using `retarget-transparent-quality.py` (see `docs/enhance/observability-alerting.md`) so the independent canary does not fail against `v13`. Every subsequent deploy on `v13` uses the standard `pir-deploy --dry-run` → `pir-deploy` flow.
-6. **Coordinated rollback to `v12` (valid only before PQ activity enters the served range).** Once NU8 PQ transparent transactions are mined in the served chain range, `v12` cannot index PQ events (even if legacy probes still pass)—after that boundary, recover forward on `v13` or withdraw History service rather than rolling back to `v12`. Before PQ activation: never run `pirctl rollback <component>` alone after a failed cutover. First **stop/quiesce `v13` query servers** (so they cannot persist the restored `v12` publisher's distribution revision into `v13` state), restore the preserved `v12` publisher and query-server configs (pointing back at the preserved `v12` journals, publication root, and `shard_dir`/cache paths), then deploy the explicit preserved `v12` release SHA under the fleet lease (`pir-deploy --cold product transparent <v12-sha> --breaking` or `pir-deploy --cold all <v12-sha>`), forcing a restart of affected units even if the binary SHA already matches.
-
 ## Sizing and availability
+
+Recheck storage and resident memory against the first v13 census before launch.
+The following measurements cover earlier layouts.
 
 Uniform full-chain `archive-wide` evidence is 162 shards and 57.1 decimal GB plaintext. Applying measured c-8 per-shard RSS gives approximately 93.2 GiB prepared residency, or 81 shards / 46.6 GiB per half. This is a sizing proxy, not the mixed-tier census. The mixed-tier archive is 77 shards (0–76). A single-owner prototype on 2026-09-29 reserved 41.35 GiB of its 48 GiB cache for all of them at planning headroom 0.05 (the live adapter's; 0.15 refuses it), with about 36 GiB resident. One owner therefore holds the whole archive: 48 GiB runtime cache in RAM, 96 GiB on disk, `MemoryMax` 56G, `MemoryHigh` 48 GiB, one build slot. In production (`transparent-pir-archive-03`, worker `a704616c`) it runs at 34.1 GiB RSS with 52% of host memory available, and at about 20 archive queries/s uses 1.4 of 8 cores and 12% of its query slots, with the same per-query evaluation time (about 11 ms) as the two-owner split ([evidence](https://github.com/valargroup/wallet-pir/blob/c00c2101e85fb9518ef8509f4478ed097ce49814/evidence/transparent/archive-consolidation-2026-09-29/README.md)).
 
@@ -349,11 +333,8 @@ durations.
 5. Canary real wallet recovery, tail republishing and outage handling, then expand only after workload gates pass. Record actual deployment state and measurement artifacts.
 6. Roll back binary, publication and routing together. Preserve the previously valid revision/coverage relationship; a wallet must explicitly recover from an incompatible or lower anchor rather than silently accept it.
 
-The standalone filter deployment workflow and its installer have been removed.
-They targeted the superseded standalone deployment; current v12 publication and
-filter authority are managed together. Use the [operator guide](../operations.md)
-and the product's reviewed deployment procedure. Retained source revisions and
-artifacts remain the source for historical rollback; this cleanup changes no host.
+The v13 publisher manages publication and filter authority together.
+Use the [operator guide](../operations.md) for subsequent releases.
 
 ## Runtime persistence and deployment identity
 
@@ -501,7 +482,20 @@ meaning. Resume a genesis journal with `start_height=0` and `state_dir` set.
 
 Historical reports mention Terraform state drift, unintended transparent-spend provisioning, SSH firewall drift, volume lookup mismatch and stale SSH host keys. Re-verify these as preflight findings rather than blindly following archived repair commands. Inspect the saved plan and protect the shared node/volume and Enhance services.
 
-Freeze the initial cutoff for the pilot. `shard-cutoff` derives it: the cutoff time is the anchor block's header time minus six calendar months, day clamped to the target month's last day, time of day kept; the cutoff height is one more than the highest height whose header time is before the cutoff time, which is well defined under non-monotone block times and is proved final by eleven consecutive blocks at or after it. That is the calendar height. The recorded cutoff moves back from it to the first height of the archive shard still open there, found by replaying the journal through the archive geometry's sealer (`--archive-geometry`, default `archive-wide`), or stays at the calendar height when the last block before it sealed a shard. Every archive shard is therefore sealed by a threshold, none is cut short at the tier change, and the recent tier covers at least six calendar months. The live v11 publication predates this rule: its recorded cutoff 3289805 is the calendar height and left shard 81 part-filled, so re-deriving it with the current tool gives a different height. The inventory action of the backfill workflow records the height, hashes and times in `cutoff.json`; a publish passes the recorded height back and the tool refuses a disagreement. Do not use approximate block counts as calendar time.
+`shard-cutoff` subtracts six calendar months from the anchor's header time.
+It keeps the time of day and clamps the day to the target month's last day.
+The calendar height follows the last block whose timestamp precedes the cutoff.
+The tool checks eleven consecutive blocks at or after the cutoff time to
+account for non-monotone block times.
+
+The tool replays the archive sealer with `--archive-geometry decoupled-32k-32k`.
+If a shard remains open at the calendar boundary, the recent tier starts at
+that shard's first height. Otherwise it starts at the calendar height.
+This keeps every archive shard sealed and gives the recent tier at least six
+calendar months. Retain the inventory workflow's `cutoff.json` and pass its
+cutoff height to the publication workflow. The workflow checks the derivation
+before publication. The historical v11 publication used the calendar height
+3,289,805 and left shard 81 part-filled. Its cutoff predates this rule.
 
 Old recent shards keep their geometry within the publication lineage until a declared re-cut replaces them. They can move to archive ownership after verified copying and routing handoff. Budget their actual growth; the previous 6.5 GiB/year figure is an extrapolation, not a retention guarantee. Re-cutting sealed recent shards into wider archive shards is possible only as a [declared re-cut](architecture.md#declared-re-cuts): the map names every entry it replaced, and wallets that read declarations keep the history they hold. No publisher builds re-cut maps yet, and production must not be re-cut until every client in use reads declarations; the publisher work is open in [remaining work](remaining-work.md).
 
@@ -798,10 +792,13 @@ history, guardrail and independent-canary configuration. Metrics stay on private
 service endpoints or loopback Caddy admin; no public metrics route is introduced.
 
 Worker binary upgrades coordinate the continuous load through
-`transparent-binary-*` ([binary upgrades](#binary-upgrades-of-the-current-v12-history-and-4k8-display-fleets)).
+`transparent-binary-*` ([binary upgrades](#binary-upgrades-for-v13-history-and-4k8-display)).
 The existing six-hour / 300-block and full-fleet observation gates are unchanged.
 
-## Activity metadata v3/v11 prototype and cutover
+## Historical activity metadata v3/v11 prototype and cutover
+
+These records describe the v11 experiments and their qualification gates.
+Use the [v13 bootstrap](#bootstrap-transparent-history-v13) for new deployments.
 
 The candidate journal and publication share the 250 GiB XFS coordinator volume
 at `/srv/transparent-activity`. V10 data, binaries, units, active records and caches
@@ -1328,47 +1325,6 @@ binary/publication identity and exact private retrieval before restoring routing
 The actual complete host plans, service orchestration and reviewed cutover recipe
 remain open; no production baseline has been captured with this dependency yet.
 
-### Full v11 publication preparation
-
-The deployment wrapper owns a separate preparation job, before any schema
-maintenance. Use its `schema-publication-plan`, `schema-publication-preflight`,
-`schema-publication-start` and `schema-publication-status` commands on the pinned
-root coordinator. Pass the immutable staged operations `--source-sha` and
-`--release-result-sha256`; start additionally requires the printed
-`--expect-plan-sha256`. The frozen release receipt checksum is
-`2f7fbd4a7dcddfe7be1853f697f2e541812b748479a4c305526742e0bd3c5ff8`.
-Do not launch it until the existing ingest and independent guard finish.
-
-The fixed job publishes `/srv/transparent-activity/full-v3/journal` from genesis
-through 3500738 into `/srv/transparent-activity/full-v11/publications/initial`.
-It derives the six-calendar-month boundary from independently accepted node
-headers, keeps `recent-4k-8k` / `archive-wide`, choice tables `all`, and the v2
-range profile. It uses the 18 retained fat-LTO artifacts at `12ce1291`, rechecking
-receipt, dependency, compiler, profile and every executable hash. Native
-publication is followed by complete artifact verification and four journal
-rebuild samples, final independent genesis/anchor checks and measured allocation,
-table counts and occupancy. Extraction oracle comparisons and native certificates
-remain additional gates before service cutover.
-
-`transparent-activity-full-publication-v11.service` owns the detached work with
-400% CPU, 14 GiB MemoryHigh, 16 GiB MemoryMax, no swap/restart, Nice 10 and IOWeight
-20. The child reacquires the production lock after bounded startup handoff and
-repeats preflight before writing; its native descendants inherit production and
-journal locks. Every five seconds the owner records memory and all three disk
-fractions, stopping its own stage below 20%. The job does not switch units,
-origins, scaler or load. Its private owner, per-stage PID/log/result, health and
-terminal evidence are retained under `full-v11/preparation`. Any existing owner
-or output refuses another start; failed or interrupted preparation requires
-explicit reconciliation, preserving its evidence rather than automatic overwrite.
-Job startup or preparation success is not canonical deployment or qualification.
-
-The publisher, fleet subprocesses and shared SSH executor now pass inherited
-production-lock descriptors and `PYTHONDONTWRITEBYTECODE=1` to children. A real
-local grandchild fixture retained the lock after its parent and original owner
-exited. This is local process evidence; qualification must also exercise the
-actual SSH/remote phase boundary and reconcile surviving remote descendants
-before explicit recovery after timeout or interruption.
-
 ### Product host transitions for the v11 recipe
 
 The checksum-bound `tools/transparent/scripts/transparent-activity-host.py` now
@@ -1525,6 +1481,9 @@ Its actual read-only status protocol must be checked before service cutover.
 
 ## Public router and API versions
 
+The v12 addresses below describe the previous routing layout. Verify the
+v13 upstream and private listener against the new fleet inventory.
+
 `https://transparent-pir.valargroup.dev` serves each wallet API version under its
 own prefix ([architecture](architecture.md#api-versions)). Its router,
 `transparent-pir-router-01`, holds no version of its own. It is a shell (both
@@ -1623,14 +1582,13 @@ site does not need.
 
 ## Independent canaries under /v2
 
-`pir-monitor` runs one canary per service once a minute
-([observability](../enhance/observability-alerting.md)); only v12 history
-and the one-query txid display are monitored, v1 is not.
+Configure `pir-monitor` to probe v13 History and one-query txid display once
+a minute. See [observability](../enhance/observability-alerting.md).
 
 - **History (`transparent`).** `quality-canary`, a binary in `transparent-tools`
   (`cargo build --release -p transparent-tools --bin quality-canary`). Its wallet transport already asks for
-  `/v2/shards`, so `--url https://transparent-pir.valargroup.dev` reaches v12 with
-  no extra flag. It refuses with `oracle_invalid` until it has a v12 fixture.
+  `/v2/shards`, so `--url https://transparent-pir.valargroup.dev` reaches History with
+  no extra flag. It refuses with `oracle_invalid` until it has a matching v13 fixture.
 - **Txid display (`txid`).** `txid-quality-canary`, a binary in the service-owned
   `transparent-loadtest` package
   (`cargo build --release -p transparent-tools --bin txid-quality-canary`).
@@ -2089,7 +2047,7 @@ This plan does not build a frozen-prefix lineage, per-height geometry, a second
 display archive owner, client changes beyond the split map, or any wallet
 change.
 
-## Binary upgrades of the current v12 history and 4k8 display fleets
+## Binary upgrades for v13 History and 4k8 Display
 
 `tools/scripts/wallet-pir-deploy.py transparent-binary-{plan,preflight,baseline,deploy,status,rollback}
 --request F --request-sha256 H` (`tools/transparent/lib/binary_upgrade.py`) changes the workers'
@@ -2133,11 +2091,10 @@ current-publication and warm-readiness requirements. It cannot combine with
   must serve a compatible discovery document.
 - **Release identity** is the request's `release.git_sha` and `release.binary_sha256`; a mutating
   command also requires the installed operations package to name that Git revision.
-- **Publication identity** is pinned separately: v12 `publication.source_sha` (the History
-  section's `source_sha`, for example `fb90519b`), or the 4k8 display `root`
-  (`<root>/display-root.json`, pinned under `controller.files`, fixes txid-4k8); the publisher's
-  normalized effective unit and the digests of its configuration; each worker's ready identity
-  (display: `role` `combined`), cache/limit unit properties and argument pairs.
+- Pin `publication.source_sha` for v13 History. For 4k8 Display, pin
+  `<root>/display-root.json` under `controller.files`. Record the publisher's
+  normalized unit and configuration digests. Record each worker's readiness
+  identity, cache limits and arguments. Display uses the `combined` role.
 - **Current authority.** The publisher's map advances during a rollout, so nothing map-dependent is
   pinned. A worker's `map_sha256` must equal the current map (history `/v1/status` `map_sha256` with
   phase `serving`; display `published.map_sha256` with phase `running`, `halted` null and `stalled`
@@ -2148,24 +2105,18 @@ current-publication and warm-readiness requirements. It cannot combine with
   readiness budget for publication to recover, then repeats the publication and ownership checks.
   An authority that remains stalled causes rollback; worker HTTP readiness alone cannot commit the
   upgrade.
-- History refuses unless its section holds `follow_journal: false`, the full-v3 journal and the
-  full-v12 publication root. Display refuses unless its section names the pinned `root`.
+- History refuses unless its section holds `follow_journal: false`, the full-v4 journal and the
+  full-v13 publication root. Display refuses unless its section names the pinned `root`.
 - Worker readiness uses the existing product warmup budgets: 1,800 seconds for history and 7,200
   seconds for the 4k8 Display request. Full warm readiness remains required; the generic binary
   engine's 180-second default is insufficient for the documented archive restore times.
-- **Retired standalone controllers.** `transparent-v12-publish-controller.service` and
-  `transparent-txid-display-k8-controller.service` drove their workers directly; neither executable
-  exists in this repository any more. Against such a topology only `status` and `rollback` of a
-  transaction it already recorded run (`plan`, `preflight`, `baseline` and `deploy` refuse before
-  any host change). The rollback keeps the pinned unit, file and settings checks and allows an
-  unhealthy process to be restored. A recorded History worker transaction carries its continuous
-  load pins (`load.host`, `load.resume_after_upgrade` and the `pins.json` digest of
-  `/srv/transparent-activity/canonical-load/v12`): its explicit rollback stops
-  `transparent-v2-5qps-continuous.service`, restores the workers, writes pins naming the restored
-  binaries (journaled with both digests) and leaves the load stopped until the exact-answer gate
-  passes. The latch and incident records are never removed. The former `staging_adapter` request
-  field, which changed only a standalone History controller's `fleet_command`, is no longer
-  accepted.
+- Use the unified publisher for new deployments. For standalone controller
+  records the upgrade tool permits only `status` and `rollback`. A History
+  rollback checks the recorded load host, resume policy and `pins.json`
+  digest under `/srv/transparent-activity/canonical-load/v13`.
+  It stops `transparent-v2-5qps-continuous.service`, restores the workers and
+  writes pins for those binaries. Keep the load stopped until exact answers
+  pass. Preserve the latch and incident records.
 - **Alert delivery is reported, not inferred.** `plan`, `preflight` and `status` print `notifications:` lines
   for this service:
   - the `alert_mode` configured in `/etc/pir-quality/transparent-production.json`, labelled as read only at
@@ -2178,20 +2129,19 @@ current-publication and warm-readiness requirements. It cannot combine with
   during the upgrade are recorded only. pir-apm keeps running through a worker upgrade. Once a service is
   active, the unavailability a restart causes fires and recovers real incidents (archive warm-up takes
   minutes). The tool sends no deployment notification of its own.
-- Supported topology only: history workers exactly `transparent-v12-archive.service` and
-  `transparent-v12-recent.service`; display worker exactly `transparent-txid-display-worker.service`.
-  External workers or other units refuse.
+- The upgrade tool accepts only `transparent-v13-archive.service` and
+  `transparent-v13-recent.service` for History. Display uses
+  `transparent-txid-display-worker.service`.
 - The checks run in preflight, under the lock before any change, after every restart (a changed
   identity or an unhealthy authority fails the transaction and rolls back every touched target) and
   after rollback. Publications, assignments, journals and routing are never written; unit drift
   beyond the binary refuses.
-- Tests: `tools/transparent/tests/test_binary_upgrade.py`, run by `make check-ops-deploy` through
-  `tools/tests/operations/deploy/test_transparent_binary_upgrade.py`.
+- `make check-ops-contracts` runs `tools/transparent/tests/test_binary_upgrade.py`.
 
 ## Recent provider containment and offline collection
 
 `transparent-provider-maintenance-{plan,preflight,deploy,status}` operates only on
-the installed `transparent-v12-recent.service`. Requests use schema
+the installed `transparent-v13-recent.service`. Requests use schema
 `transparent-provider-maintenance/1` and name `git_sha`, `worker` (the qualified
 inventory key), `action`, `expected`, and `retained_publications` (absolute rollback
 publication paths, or an empty list). `expected` pins `unit_sha256` (the normalized
