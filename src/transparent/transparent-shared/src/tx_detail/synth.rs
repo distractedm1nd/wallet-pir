@@ -90,6 +90,7 @@ pub fn record(seed: u64, index: u64, script_len: usize, extra_outputs: usize) ->
         })
         .collect();
     DisplayFacts {
+        nsm_burn: 0,
         txid: txid(seed, index),
         coinbase: false,
         fee,
@@ -107,6 +108,7 @@ pub fn unshield(seed: u64, index: u64) -> DisplayEntry {
     script.extend_from_slice(&Sha256::digest(index.to_le_bytes())[..20]);
     script.extend_from_slice(&[0x88, 0xac]);
     DisplayFacts {
+        nsm_burn: 0,
         txid: txid(seed, index),
         coinbase: false,
         fee: 10_000,

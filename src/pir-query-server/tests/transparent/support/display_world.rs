@@ -90,6 +90,7 @@ fn p2pkh(byte: u8) -> Vec<u8> {
 pub fn classes(seed: u64) -> Vec<DisplayRecord> {
     let out = |value, script| DisplayOutput { value, script };
     let mixed = DisplayFacts {
+        nsm_burn: 0,
         txid: Txid([0; 32]),
         coinbase: false,
         fee: 10_000,

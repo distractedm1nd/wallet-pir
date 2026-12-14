@@ -420,3 +420,158 @@ fn compact_ironwood_blocks_advance_the_tree_and_leave_sizes_unchanged_on_overflo
     assert!(block.compact(9, &mut full).is_err());
     assert_eq!(full, [5, 6, u32::MAX - ironwood[0] as u32]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rpc_resolves_only_earlier_parents_in_the_block() {
+    let (chain, rpc) = node().await;
+    let parent = v7_coinbase(3, &[(10_000, P2PKH)], &[(10_000, [7; 32])]);
+    let legacy = V7Tx {
+        inputs: vec![spend(&parent, 0)],
+        outputs: vec![(9_000, P2PKH.to_vec())],
+        fee: 1_000,
+        ..Default::default()
+    }
+    .build();
+    let pq = V7Tx {
+        pq_inputs: vec![pq_spend(&parent, 1)],
+        outputs: vec![(9_000, P2PKH.to_vec())],
+        fee: 1_000,
+        ..Default::default()
+    }
+    .build();
+    let mut cache = OutputCache::new(8);
+    for tx in [legacy, pq] {
+        chain
+            .lock()
+            .unwrap()
+            .push_block(3, &[parent.clone(), tx.clone()], 1);
+        let block = rpc.fetch_block(3).await.unwrap();
+        let valid = rpc.transparent_block(3, block, &mut cache).await.unwrap();
+        assert_eq!(valid.transactions[1].fee, Fee::Exact(1_000));
+
+        // The cache and node now both know the parent.
+        chain
+            .lock()
+            .unwrap()
+            .push_block(3, &[tx, parent.clone()], 2);
+        let block = rpc.fetch_block(3).await.unwrap();
+        assert!(matches!(rpc.transparent_block(3, block, &mut cache).await,
+            Err(ExtractError::Metadata(reason)) if reason.contains("later transaction")));
+    }
+    assert_eq!(chain.lock().unwrap().count("getrawtransaction"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rpc_rejects_wrong_parent_kinds_and_trailing_bytes() {
+    use zakura_server_chain::NodeError;
+    let (chain, rpc) = node().await;
+    let parent = v7_coinbase(1, &[(10_000, P2PKH)], &[(10_000, [7; 32])]);
+    let wrong_kind = V7Tx {
+        pq_inputs: vec![pq_spend(&parent, 0)],
+        outputs: vec![(9_000, P2PKH.to_vec())],
+        fee: 1_000,
+        ..Default::default()
+    }
+    .build();
+    {
+        let mut node = chain.lock().unwrap();
+        node.add_transaction(&parent);
+        node.push_block(2, &[wrong_kind], 1);
+    }
+    let block = rpc.fetch_block(2).await.unwrap();
+    assert!(matches!(
+        rpc.transparent_block(2, block.clone(), &mut OutputCache::new(8)).await,
+        Err(ExtractError::Metadata(reason)) if reason.contains("legacy output")
+    ));
+    {
+        let mut node = chain.lock().unwrap();
+        node.transactions
+            .get_mut(&parent.txid_display())
+            .unwrap()
+            .push_str("00");
+        node.blocks.get_mut(&2).unwrap().0.push_str("00");
+    }
+    assert!(matches!(
+        rpc.transparent_block(2, block, &mut OutputCache::new(8)).await,
+        Err(ExtractError::Node(NodeError::Transaction(_, reason))) if reason.contains("trailing")
+    ));
+    assert!(
+        matches!(rpc.fetch_block(2).await, Err(NodeError::Block(reason)) if reason.contains("trailing"))
+    );
+    #[cfg(feature = "status")]
+    assert!(
+        matches!(rpc.status_block(2).await, Err(NodeError::Block(reason)) if reason.contains("trailing"))
+    );
+    #[cfg(feature = "enhance")]
+    assert!(
+        matches!(rpc.enhance_actions(2, &zakura_server_chain::enhance::Prevouts::new(8)).await, Err(NodeError::Block(reason)) if reason.contains("trailing"))
+    );
+}
+
+#[test]
+fn rejects_positive_monetary_removal_and_excess_pq_prevout_value() {
+    let parent = v7_coinbase(1, &[], &[(10_000, [7; 32])]);
+    let tx = |burn| {
+        V7Tx {
+            pq_inputs: vec![pq_spend(&parent, 0)],
+            outputs: vec![(9_000 - burn, P2PKH.to_vec())],
+            fee: 1_000,
+            nsm_burn: burn,
+            ..Default::default()
+        }
+        .build()
+    };
+    assert!(
+        read_transaction(&tx(-1).bytes())
+            .unwrap_err()
+            .to_string()
+            .contains("positive monetary removal")
+    );
+
+    let (hex, _) = block(&[tx(0)], 1);
+    let fetched = FetchedBlock::from_exact_bytes(&hex::decode(hex).unwrap()).unwrap();
+    assert!(matches!(
+        fetched.transparent(2, &mut OversizedPq),
+        Err(ExtractError::Metadata(_))
+    ));
+}
+
+struct OversizedPq;
+
+impl PreviousOutputs for OversizedPq {
+    fn previous_output(&mut self, _: [u8; 32], _: u32) -> Result<Option<Output>, BoxError> {
+        unreachable!()
+    }
+
+    fn previous_pq_output(
+        &mut self,
+        txid: [u8; 32],
+        index: u32,
+    ) -> Result<Option<zakura_server_chain::transparent::PqOutput>, BoxError> {
+        let mut pq = AnyOutput.previous_pq_output(txid, index)?.unwrap();
+        pq.value += 1;
+        Ok(Some(pq))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn current_block_outputs_do_not_evict_a_needed_cached_parent() {
+    let (chain, rpc) = node().await;
+    let parent = coinbase(1, &[(10_000, P2PKH)]);
+    let tx = transfer(vec![spend(&parent, 0)], &[(9_000, P2PKH)]);
+    {
+        let mut node = chain.lock().unwrap();
+        node.push_block(1, &[parent], 1);
+        node.push_block(2, &[coinbase(2, &[(10_000, P2PKH)]), tx], 2);
+    }
+    let mut cache = OutputCache::new(1);
+    for height in [1, 2] {
+        let block = rpc.fetch_block(height).await.unwrap();
+        let read = rpc
+            .transparent_block(height, block, &mut cache)
+            .await
+            .unwrap();
+        assert_eq!(read.lookups, 0);
+    }
+    assert_eq!(chain.lock().unwrap().count("getrawtransaction"), 0);
+}

@@ -47,6 +47,7 @@ pub(crate) struct Transaction {
     pq_outputs: Vec<PqOutput>,
     /// Explicit fee from ZIP 248 Bundle Type 5 for non-coinbase v7 transactions.
     v7_fee: Option<u64>,
+    pub(crate) nsm_burn: u64,
     expiry_height: u32,
     has_shielded_data: bool,
     balances: Balances,
@@ -64,6 +65,13 @@ impl Transaction {
         let transaction = Self::from_view(&view)?;
         *input = &input[limited.len() - rest.len()..];
         Ok(transaction)
+    }
+    pub(crate) fn from_exact_bytes(mut raw: &[u8]) -> io::Result<Self> {
+        let tx = Self::zcash_deserialize(&mut raw)?;
+        if !raw.is_empty() {
+            return Err(io::Error::other("trailing bytes after the transaction"));
+        }
+        Ok(tx)
     }
     fn from_view(view: &TransactionView<'_>) -> io::Result<Self> {
         // Versions 1 and 2 have no expiry height; the node reports it as zero.
@@ -157,6 +165,12 @@ impl Transaction {
                     .collect()
             })
             .unwrap_or_default();
+        let nsm_burn = match v7 {
+            Some(fields) => u64::try_from(-fields.monetary_removal_delta()).map_err(|_| {
+                io::Error::other("v7 transaction has positive monetary removal delta")
+            })?,
+            None => 0,
+        };
         let v7_fee = match v7 {
             Some(fields) if !is_coinbase => {
                 // ZIP 248 Bundle Type 5: non-coinbase fee delta is <= 0; negate to obtain paid fee.
@@ -201,6 +215,7 @@ impl Transaction {
             pq_inputs,
             pq_outputs,
             v7_fee,
+            nsm_burn,
             expiry_height,
             has_shielded_data: view.has_shielded_components(),
             balances: Balances {
@@ -243,6 +258,9 @@ impl Transaction {
     }
     pub(crate) fn pq_outputs(&self) -> &[PqOutput] {
         &self.pq_outputs
+    }
+    pub(crate) fn into_outputs(self) -> (Vec<Output>, Vec<PqOutput>) {
+        (self.outputs, self.pq_outputs)
     }
     pub(crate) fn v7_fee(&self) -> Option<u64> {
         self.v7_fee
