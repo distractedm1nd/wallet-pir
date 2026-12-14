@@ -314,7 +314,9 @@ impl DisplayState {
 
     fn validation(&self) -> &crate::transparent::validation::Scope {
         self.inner.validation.get_or_init(|| {
-            let mut scope = crate::transparent::validation::Scope::default();
+            let mut scope = crate::transparent::validation::Scope::new(
+                self.inner.runtime.admission.validation.clone(),
+            );
             for revision in self
                 .inner
                 .serving

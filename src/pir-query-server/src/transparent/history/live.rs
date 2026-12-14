@@ -193,6 +193,18 @@ impl pir_pipeline::consumer::activation::Adapter for HistoryActivation {
 }
 
 impl LiveService {
+    pub(crate) fn validation_core(&self) -> std::sync::Arc<crate::transparent::validation::Core> {
+        self.0
+            .active
+            .read()
+            .unwrap()
+            .state
+            .worker()
+            .admission
+            .validation
+            .clone()
+    }
+
     pub fn new(
         state: ServiceState,
         publication: Publication,
@@ -634,9 +646,10 @@ impl LiveService {
                         .flat_map(|c| c.state.set().revisions())
                         .flat_map(|s| s.runtime_identities())
                         .collect();
+                    let active = service.0.active.read().unwrap();
                     let mut retired = service.0.retired.write().unwrap();
                     let removed = retain_snapshots(&mut retired);
-                    let active = service.0.active.read().unwrap();
+
                     let root = active
                         .publication
                         .directory

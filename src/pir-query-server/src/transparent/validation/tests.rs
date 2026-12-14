@@ -3,13 +3,7 @@ use transparent_shared::history::shardset::Table;
 use transparent_shared::runtime::metrics::Metrics;
 
 fn scope() -> Scope {
-    Scope {
-        core: new_core(),
-        activated: OnceLock::new(),
-        current: BTreeMap::new(),
-        revisions: BTreeMap::new(),
-        errors: BTreeMap::new(),
-    }
+    Scope::new(new_core())
 }
 fn cache() -> Arc<RuntimeCache> {
     Arc::new(RuntimeCache::new(1 << 20, 1, Arc::new(Metrics::default())))
@@ -93,7 +87,7 @@ async fn cancelled_repair_removes_its_file_and_allows_retry() {
 }
 
 #[tokio::test]
-async fn receipt_and_activation_do_not_hash_while_queries_have_priority() {
+async fn validation_progresses_under_continuous_service_local_queries() {
     let root = tempfile::tempdir().unwrap();
     let (path, _) = artifact(root.path(), b"expected", b"wrong!!!");
     // Length is a foreground requirement, so use equally sized wrong bytes.
@@ -103,14 +97,14 @@ async fn receipt_and_activation_do_not_hash_while_queries_have_priority() {
     let job = scope.revisions["first"].1[0].clone();
     assert!(scope.core.shared.state.lock().unwrap().queue.is_empty());
     let query = activity(scope.core.clone());
-    scope.activate();
-    // A synchronization barrier, not a timing assertion: every idle check
-    // observes this admission until its guard is released.
-    assert_eq!(scope.core.shared.state.lock().unwrap().queries, 1);
     assert_eq!(job.phase.load(Ordering::Acquire), PENDING);
-    assert!(!scope.unavailable("first"));
-    drop(query);
+    scope.activate();
+    let other = super::tests::scope();
+    assert!(!Arc::ptr_eq(&scope.core, &other.core));
+    assert_eq!(other.core.shared.state.lock().unwrap().queries, 0);
+    assert_eq!(scope.core.shared.state.lock().unwrap().queries, 1);
     phase(&job, FAILED).await;
+    drop(query);
     assert!(scope.unavailable("first"));
 }
 
@@ -178,7 +172,7 @@ async fn a_failed_shared_file_does_not_block_other_publication_progress() {
     let revision = publication::digest(b"revision");
     file.path = format!("{revision}/rows.bin");
     let cache = cache();
-    let mut previous = Scope::default();
+    let mut previous = scope();
     previous.add("previous", 1, &object, &cache, &key("previous"));
     previous.activate();
     phase(&previous.revisions["previous"].1[0], FAILED).await;
@@ -194,9 +188,16 @@ async fn a_failed_shared_file_does_not_block_other_publication_progress() {
         )
         .unwrap(),
     );
-    crate::transparent::objects::stage_object(root.path(), &stage, &received, &file).unwrap();
+    crate::transparent::objects::stage_object(
+        Some(&previous.core),
+        root.path(),
+        &stage,
+        &received,
+        &file,
+    )
+    .unwrap();
     let linked = stage.join(&file.path);
-    let mut next = Scope::default();
+    let mut next = Scope::new(previous.core.clone());
     next.add("retained", 1, &linked, &cache, &key("retained"));
     let (healthy, _) = artifact(root.path(), b"healthy!", b"healthy!");
     next.add("new", 2, &healthy, &cache, &key("new"));
@@ -357,7 +358,9 @@ async fn real_https_defers_bulk_digest_checks_and_repairs_before_reenabling() {
         "{}",
         String::from_utf8_lossy(&generated.stderr)
     );
-    let body = Arc::new(Mutex::new(b"wrong!!!".to_vec()));
+    // Cross two throttle boundaries while a query holds its admission.
+    let correct = vec![1u8; CHUNK * 2 + 17];
+    let body = Arc::new(Mutex::new(vec![2u8; correct.len()]));
     let reply = body.clone();
     let app = Router::new().fallback(get(move || {
         let reply = reply.clone();
@@ -391,8 +394,8 @@ async fn real_https_defers_bulk_digest_checks_and_repairs_before_reenabling() {
         network: "main".into(),
         genesis_hash: "11".repeat(32),
         directory: root.clone(),
-        cache_bytes: 1 << 20,
-        max_download_bytes: 1 << 20,
+        cache_bytes: 4 << 20,
+        max_download_bytes: 32 << 20,
         roots: vec![
             reqwest::Certificate::from_pem(&std::fs::read(root.join("ca.pem")).unwrap()).unwrap(),
         ],
@@ -402,12 +405,12 @@ async fn real_https_defers_bulk_digest_checks_and_repairs_before_reenabling() {
     let objects = crate::transparent::objects::prepare_objects(&root).unwrap();
     let artifact = publication::Artifact {
         path: "rows.bin".into(),
-        sha256: publication::digest(b"correct!"),
-        bytes: 8,
+        sha256: publication::digest(&correct),
+        bytes: correct.len() as u64,
         kind: publication::Kind::RecentTable,
     };
     let mut transfer = Duration::ZERO;
-    for bytes in [7, 9] {
+    for bytes in [artifact.bytes - 1, artifact.bytes + 1] {
         let wrong_length = publication::Artifact {
             bytes,
             ..artifact.clone()
@@ -460,20 +463,14 @@ async fn real_https_defers_bulk_digest_checks_and_repairs_before_reenabling() {
         scope.unavailable("one"),
         "a bad replacement cannot re-enable a shard"
     );
-    *body.lock().unwrap() = b"correct!".to_vec();
+    *body.lock().unwrap() = correct.clone();
     let query = activity(scope.core.clone());
     repair(&scope.core, &mut source, &root).await;
-    assert_eq!(
-        job.phase.load(Ordering::Acquire),
-        FAILED,
-        "repair yields to query work"
-    );
-    drop(query);
-    repair(&scope.core, &mut source, &root).await;
     phase(&job, PASSED).await;
+    drop(query);
     assert!(!scope.unavailable("one"));
-    assert_eq!(std::fs::read(&object).unwrap(), b"correct!");
-    assert_eq!(std::fs::read(&alias).unwrap(), b"correct!");
+    assert_eq!(std::fs::read(&object).unwrap(), correct);
+    assert_eq!(std::fs::read(&alias).unwrap(), correct);
     tls.kill().await.unwrap();
     let _ = tls.wait().await;
     server.abort();

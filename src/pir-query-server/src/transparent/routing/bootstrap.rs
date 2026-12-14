@@ -117,7 +117,7 @@ pub(crate) async fn stage(
     current: &Current,
     cache: bool,
 ) -> Result<Staged, Error> {
-    stage_holdings(config, source, current, cache, false).await
+    stage_holdings(config, source, current, cache, false, None).await
 }
 pub(crate) async fn stage_holdings(
     config: &Config,
@@ -125,6 +125,7 @@ pub(crate) async fn stage_holdings(
     current: &Current,
     cache: bool,
     full: bool,
+    validation: Option<&crate::transparent::validation::Core>,
 ) -> Result<Staged, Error> {
     let started = std::time::Instant::now();
     let raw = source
@@ -184,7 +185,13 @@ pub(crate) async fn stage_holdings(
                 if fetched.downloaded {
                     downloaded_files += 1;
                 }
-                stage_object(&config.directory, &stage, &fetched.file, artifact)?;
+                stage_object(
+                    validation,
+                    &config.directory,
+                    &stage,
+                    &fetched.file,
+                    artifact,
+                )?;
             } else {
                 std::fs::create_dir_all(target.parent().ok_or("artifact has no parent")?)?;
                 let fetching = std::time::Instant::now();

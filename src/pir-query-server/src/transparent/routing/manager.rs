@@ -491,8 +491,14 @@ impl Consumer for HistorySync {
     }
     async fn select(&mut self, current: &Current) -> Result<Input<HistoryCandidate>, Error> {
         self.continuation = false;
-        crate::transparent::validation::repair_failed(&mut self.source, &self.config.directory)
+        if let Some(live) = self.live.as_ref().or(self.pending.as_ref()) {
+            crate::transparent::validation::repair(
+                &live.validation_core(),
+                &mut self.source,
+                &self.config.directory,
+            )
             .await;
+        }
         if self.observation_unchanged {
             return Ok(Input::Unchanged);
         }
@@ -515,8 +521,19 @@ impl Consumer for HistorySync {
         match candidate {
             HistoryCandidate::Recovery(_) => Ok(HistoryArtifacts::Recovery),
             HistoryCandidate::Update(current) => Ok(HistoryArtifacts::Staged(Box::new(
-                bootstrap::stage_holdings(&self.config, &mut self.source, current, true, self.full)
-                    .await?,
+                bootstrap::stage_holdings(
+                    &self.config,
+                    &mut self.source,
+                    current,
+                    true,
+                    self.full,
+                    self.live
+                        .as_ref()
+                        .or(self.pending.as_ref())
+                        .map(LiveService::validation_core)
+                        .as_deref(),
+                )
+                .await?,
             ))),
         }
     }
