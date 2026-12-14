@@ -32,7 +32,7 @@ use zakura_pir_client::transparent::engine_store::SqliteStore;
 
 fn entry(tag: u32, required_from: u64) -> ScriptEntry {
     ScriptEntry {
-        script: script(tag).as_slice().to_vec(),
+        script: script(tag).as_slice().to_vec().try_into().unwrap(),
         origin: ScriptOrigin::Derived,
         required_from,
     }

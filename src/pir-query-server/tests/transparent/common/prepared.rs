@@ -7,7 +7,7 @@ use zakura_pir_publisher::transparent as transparent_shard;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock};
 use transparent_events::TransparentEvent;
-use transparent_filter::{BlockHash, ScriptBytes};
+use transparent_filter::{BlockHash, LookupKey};
 use transparent_shard::build::{build_directory_shard, Block, BuiltChild, BuiltDirectory};
 use transparent_shard::layout::Geometry;
 
@@ -20,7 +20,7 @@ static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
 /// Builds the directory shard `id` over `start..=end` with page shards ending
 /// at [`child_ends`]`(start, end, children, child_span)`.
 #[allow(clippy::too_many_arguments)]
-pub fn prepared_shard(
+pub fn prepared_shard<K: Clone + Into<LookupKey> + std::fmt::Debug>(
     id: u64,
     start: u64,
     end: u64,
@@ -31,7 +31,7 @@ pub fn prepared_shard(
     children: u32,
     child_span: u64,
     sealed: bool,
-    events: &[(ScriptBytes, TransparentEvent)],
+    events: &[(K, TransparentEvent)],
 ) -> Arc<Prepared> {
     prepared_in(
         CACHE.get_or_init(Default::default),
@@ -70,7 +70,7 @@ pub fn child_ends(start: u64, end: u64, children: u32, child_span: u64) -> Vec<u
 /// The same, over a given cache: the process-wide one is shared by every test
 /// in the binary, which may evict anything between two calls.
 #[allow(clippy::too_many_arguments)]
-fn prepared_in(
+fn prepared_in<K: Clone + Into<LookupKey> + std::fmt::Debug>(
     cache: &Mutex<Cache>,
     id: u64,
     start: u64,
@@ -82,7 +82,7 @@ fn prepared_in(
     children: u32,
     child_span: u64,
     sealed: bool,
-    events: &[(ScriptBytes, TransparentEvent)],
+    events: &[(K, TransparentEvent)],
 ) -> Arc<Prepared> {
     use sha2::{Digest, Sha256};
     let ends = child_ends(start, end, children, child_span);
@@ -116,13 +116,8 @@ fn prepared_in(
                 events
                     .iter()
                     .filter(|(_, event)| u64::from(event.height()) == height)
-                    .map(|(script, event)| {
-                        let key = transparent_filter::LookupKey::from_table_key(script.as_slice())
-                            .unwrap_or_else(|| {
-                                transparent_filter::LookupKey::Legacy(script.clone())
-                            });
-                        (key, *event)
-                    })
+                    .map(|(key, event)| (key.clone().into(), *event))
+                    .filter(|(key, _)| key.is_filter_element())
                     .collect(),
             )
         })
@@ -168,7 +163,7 @@ mod tests {
                 1,
                 0,
                 true,
-                &[],
+                &[] as &[(LookupKey, TransparentEvent)],
             )
         };
         let a = build(&anchor);

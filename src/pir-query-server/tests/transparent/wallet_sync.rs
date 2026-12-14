@@ -300,9 +300,9 @@ fn publish_profiled(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn publish_with_bad_row(
+fn publish_with_bad_row<K: Clone + Into<transparent_filter::LookupKey> + std::fmt::Debug>(
     dir: &Path,
-    per_shard: &[Vec<(ScriptBytes, TransparentEvent)>],
+    per_shard: &[Vec<(K, TransparentEvent)>],
     geometry_for: impl Fn(u64) -> &'static Geometry,
     tail_revision: u32,
     tail_supersedes: &str,
@@ -1363,7 +1363,7 @@ async fn a_birthday_that_omits_a_receive_cannot_report_complete() {
             [script(1), script(2)]
                 .iter()
                 .map(|s| ScriptEntry {
-                    script: s.as_slice().to_vec(),
+                    script: s.as_slice().to_vec().try_into().unwrap(),
                     origin: ScriptOrigin::Derived,
                     required_from: birthday,
                 })
@@ -3096,7 +3096,7 @@ async fn sync_recorded(
             wallet
                 .iter()
                 .map(|s| ScriptEntry {
-                    script: s.as_slice().to_vec(),
+                    script: s.as_slice().to_vec().try_into().unwrap(),
                     origin: ScriptOrigin::Derived,
                     required_from: FIRST,
                 })
@@ -4103,4 +4103,111 @@ fn a_prepared_runtime_one_row_off_is_refused_before_publication() {
         .expect("the forged runtime is refused")
         .to_string();
     assert!(refused.contains("differs from the segment"), "{refused}");
+}
+
+/// Exercise the same bytes as a PQ lookup key, a 34-byte legacy script and a
+/// 35-byte OP_RETURN script. Only the first two can contribute to the ledger.
+#[tokio::test(flavor = "multi_thread")]
+async fn mixed_keys_use_one_directory_query_each_and_read_both_page_shards() {
+    use transparent_filter::LookupKey;
+    use zakura_pir_client::transparent::engine::http::HttpFilterSource;
+    use zakura_pir_client::transparent::engine::{sync_keys, Anchor, StaticChain};
+
+    let pq = LookupKey::pq(0, 1, [0x41; 32]);
+    let legacy = LookupKey::legacy(pq.raw_bytes());
+    let excluded = LookupKey::legacy(pq.to_table_key().unwrap().into_owned());
+    let oversized = LookupKey::legacy(vec![0x51; 41]);
+    let keys = vec![legacy, pq, excluded, oversized];
+    let mut block_events = Vec::new();
+    for (index, key) in keys.iter().enumerate() {
+        let count = if index < 2 {
+            transparent_shard::INLINE_EVENTS + 3
+        } else {
+            1
+        };
+        for i in 0..count {
+            let height =
+                FIRST + 2 * u64::from(i) + index as u64 + if i + 1 == count { SPAN / 2 } else { 0 };
+            block_events.push((
+                key.clone(),
+                TransparentEvent::Receive(ReceiveEvent {
+                    metadata: None,
+                    height: height as u32,
+                    txid: txid(1000 * (1 + index as u64) + u64::from(i)),
+                    transaction_index: if i == 1 { 0 } else { index as u16 + 1 },
+                    output_index: 0,
+                    value: 100 + index as u64,
+                    coinbase: i == 1,
+                    pq: key.is_pq(),
+                }),
+            ));
+        }
+        if index < 2 {
+            block_events.push((
+                key.clone(),
+                TransparentEvent::Spend(SpendEvent {
+                    metadata: None,
+                    height: (FIRST + SPAN - 1) as u32,
+                    spending_txid: txid(5000 + index as u64),
+                    transaction_index: index as u16,
+                    input_index: 0,
+                    spent_txid: txid(1000 * (1 + index as u64)),
+                    spent_output_index: 0,
+                    pq: key.is_pq(),
+                }),
+            ));
+        }
+    }
+    let mut expected = Ledger::new();
+    let mut rows: Vec<_> = block_events
+        .iter()
+        .filter(|(k, _)| keys[..2].contains(k))
+        .map(|(k, e)| (k.to_table_key().unwrap().into_owned(), *e))
+        .collect();
+    expected.replay(&mut rows).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let map = publish_with_bad_row(
+        dir.path(),
+        &[block_events],
+        |_| &DECOUPLED_2K_8K,
+        0,
+        "",
+        tabled,
+        transparent_filter::RANGE_PROFILE,
+        &|_, _, _| None,
+    );
+    assert_eq!(map.shards[0].scripts, 2);
+    let base = serve(dir.path()).await;
+    let outcome = tokio::task::spawn_blocking(move || {
+        let options = HttpOptions::default();
+        let mut filters = HttpFilterSource::new(&base, &options).unwrap();
+        let mut transport = HttpShardTransport::new(&base, &options).unwrap();
+        let geometry = transport.geometry().unwrap();
+        let (raw, size) = filters.shard_map().unwrap();
+        assert_eq!(serde_json::from_slice::<ShardMap>(&raw).unwrap(), map);
+        sync_keys(
+            &map,
+            size,
+            &geometry,
+            &mut filters,
+            &mut transport,
+            &keys,
+            FIRST,
+            &StaticChain::from_map(&map),
+            &Anchor {
+                height: FIRST + SPAN - 1,
+                hash: hash_at(FIRST + SPAN - 1).to_display_hex(),
+            },
+        )
+        .unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(outcome.outside_coverage, vec![2, 3]);
+    assert_eq!(outcome.charges.directory.queries, 2);
+    assert_eq!(outcome.charges.pages.segments_opened, 2);
+    assert_eq!(outcome.ledger.spends().len(), 2);
+    assert_eq!(outcome.ledger.utxos().filter(|u| u.coinbase).count(), 2);
+    compare(&outcome.ledger, &expected);
 }
