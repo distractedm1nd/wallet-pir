@@ -16,6 +16,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use transparent_events::TransparentEvent;
 use transparent_shared::journal::events::EventStore;
+use transparent_tools::sample_key;
+use zakura_pir_protocol::transparent::filter::LookupKey;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -65,28 +67,22 @@ fn main() -> Result<(), BoxError> {
         .as_array()
         .ok_or("sample has no clients")?
         .clone();
-    let mut wanted: HashSet<Vec<u8>> = HashSet::new();
+    let mut wanted: HashSet<LookupKey> = HashSet::new();
     for client in &clients {
         for script in client["scripts"]
             .as_array()
             .ok_or("client has no scripts")?
         {
-            wanted.insert(hex::decode(script.as_str().ok_or("script is not hex")?)?);
+            wanted.insert(sample_key(script.as_str().ok_or("script is not hex")?)?);
         }
     }
 
-    let mut history: HashMap<Vec<u8>, Vec<TransparentEvent>> = HashMap::new();
+    let mut history: HashMap<LookupKey, Vec<TransparentEvent>> = HashMap::new();
     let started = std::time::Instant::now();
     for height in start..=anchor {
         for (key, event) in store.events_at(height)?.unwrap_or_default() {
-            let Some(table_key) = key.to_table_key() else {
-                continue;
-            };
-            if wanted.contains(table_key.as_ref()) {
-                history
-                    .entry(table_key.into_owned())
-                    .or_default()
-                    .push(event);
+            if wanted.contains(&key) {
+                history.entry(key).or_default().push(event);
             }
         }
         if height % 250_000 == 0 {
@@ -106,7 +102,7 @@ fn main() -> Result<(), BoxError> {
         );
         let mut events: Vec<TransparentEvent> = Vec::new();
         for script in client["scripts"].as_array().expect("checked") {
-            let bytes = hex::decode(script.as_str().expect("checked"))?;
+            let bytes = sample_key(script.as_str().expect("checked"))?;
             for event in history.get(&bytes).into_iter().flatten() {
                 let height = height_of(event);
                 if height >= from && height <= through {

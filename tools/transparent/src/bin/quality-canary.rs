@@ -163,8 +163,7 @@ fn probe(args: &Args) -> Result<&'static str, BoxError> {
         if sample.sha256.len() != f.segments as usize {
             return Ok("oracle_invalid");
         }
-        // Bind the query to the schema just checked against both the service and
-        // the fixture, not to whichever schema this binary was compiled with.
+        // Use the schema that the service and the fixture agree on.
         let mut client = TableClient::new_with_schema(
             &fixture.schema,
             table,

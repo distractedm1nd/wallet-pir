@@ -21,7 +21,11 @@ pub struct EventRecord {
 }
 impl EventRecord {
     pub fn decode(&self) -> Result<TransparentEvent> {
-        Ok(TransparentEvent::from_bytes(&hex::decode(&self.event)?)?)
+        let event = TransparentEvent::from_bytes(&hex::decode(&self.event)?)?;
+        if crate::sample_key(&self.script)?.is_pq() != event.is_pq() {
+            bail!("regression key disagrees with event PQ flag");
+        }
+        Ok(event)
     }
     pub fn new(script: &[u8], event: &TransparentEvent) -> Result<Self> {
         Ok(Self {
@@ -200,6 +204,7 @@ pub fn validate(f: &Fixture) -> Result<()> {
                 let b = hex::decode(s)?;
                 let supported =
                     (b.len() == 25 && b[..3] == [0x76, 0xa9, 0x14] && b[23..] == [0x88, 0xac])
+                        || crate::sample_key(s)?.is_pq()
                         || (b.len() == 23 && b[..2] == [0xa9, 0x14] && b[22] == 0x87);
                 if !supported || hex::encode(&b) != *s {
                     bail!("noncanonical/unsupported script");
@@ -294,7 +299,15 @@ mod tests {
 
     #[test]
     fn reference_keeps_zero_balance_history_and_bounds_spends_by_anchor() {
-        let script = hex::decode(format!("a914{}87", "11".repeat(20))).unwrap();
+        check_history(
+            hex::decode(format!("a914{}87", "11".repeat(20))).unwrap(),
+            false,
+        );
+        let pq = transparent_filter::LookupKey::pq(0, 1, [0x11; 32]);
+        check_history(pq.to_table_key().unwrap().into_owned(), true);
+    }
+
+    fn check_history(script: Vec<u8>, pq: bool) {
         let receive = TransparentEvent::Receive(ReceiveEvent {
             metadata: None,
             height: 10,
@@ -303,7 +316,7 @@ mod tests {
             output_index: 0,
             value: 123,
             coinbase: true,
-            pq: false,
+            pq,
         });
         let spend = TransparentEvent::Spend(SpendEvent {
             metadata: None,
@@ -313,12 +326,19 @@ mod tests {
             input_index: 0,
             spent_txid: Txid([1; 32]),
             spent_output_index: 0,
-            pq: false,
+            pq,
         });
         let records = vec![
             EventRecord::new(&script, &spend).unwrap(),
             EventRecord::new(&script, &receive).unwrap(),
         ];
+        let mut wrong_kind = records[0].clone();
+        wrong_kind.script = if pq {
+            "51".into()
+        } else {
+            format!("6a{}", "00".repeat(34))
+        };
+        assert!(wrong_kind.decode().is_err());
         let before = reference(&records, 9).unwrap();
         assert!(before.events.is_empty());
         let received = reference(&records, 10).unwrap();

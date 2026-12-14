@@ -1135,18 +1135,8 @@ choose parameters for a set that will be published"
             bucket_blocks = 0;
         }
 
-        let script_events: Vec<_> = events
-            .iter()
-            .map(|(k, e)| {
-                let bytes = k
-                    .to_table_key()
-                    .map(std::borrow::Cow::into_owned)
-                    .unwrap_or_else(|| k.raw_bytes().to_vec());
-                (transparent_filter::ScriptBytes::new(bytes), *e)
-            })
-            .collect();
         for (index, run) in runs.iter_mut().enumerate() {
-            let sealed = run.sealer.push_block(height, &script_events)?;
+            let sealed = run.sealer.push_block(height, &events)?;
             if index == 0 {
                 print_sample(&sealed, sample.as_ref());
             }
@@ -1286,17 +1276,7 @@ sweeps do not apply to it"
             bucket_events = 0;
             bucket_blocks = 0;
         }
-        let script_events: Vec<_> = events
-            .iter()
-            .map(|(k, e)| {
-                let bytes = k
-                    .to_table_key()
-                    .map(std::borrow::Cow::into_owned)
-                    .unwrap_or_else(|| k.raw_bytes().to_vec());
-                (transparent_filter::ScriptBytes::new(bytes), *e)
-            })
-            .collect();
-        let sealed = sealer.push_block(height, &script_events)?;
+        let sealed = sealer.push_block(height, &events)?;
         let into = if tier == 0 {
             &mut archive_shards
         } else {
@@ -1575,7 +1555,14 @@ page shards, {}-byte page entry header; {policy:?}",
     let mut sealer =
         DisplacementSealer::new(policy, geometry, first, cli.first_shard_id.unwrap_or(0));
     sealer.measure_placement(cli.placement);
-    sealer.watch(sample);
+    sealer.watch(
+        sample
+            .iter()
+            .map(|s| {
+                transparent_filter::LookupKey::from_table_key(s).ok_or("invalid sample table key")
+            })
+            .collect::<Result<_, _>>()?,
+    );
     let mut shards: Vec<SealedDirectory> = Vec::new();
     let keep = |mut shard: SealedDirectory, shards: &mut Vec<SealedDirectory>| {
         for chain in std::mem::take(&mut shard.watched) {

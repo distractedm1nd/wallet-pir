@@ -470,7 +470,7 @@ fn record_outputs(prevouts: &mut HashMap<(String, u32), PrevOut>, tx: &VerboseTx
 fn build_block_lines(
     height: u64,
     transactions: &[VerboseTx],
-    prevouts: &HashMap<(String, u32), PrevOut>,
+    mut prevouts: HashMap<(String, u32), PrevOut>,
     include_metadata: bool,
 ) -> Result<Vec<Line>, BoxError> {
     let height32 = u32::try_from(height)?;
@@ -615,6 +615,7 @@ fn build_block_lines(
                 spent_index: *spent_index,
             });
         }
+        record_outputs(&mut prevouts, tx);
     }
     Ok(lines)
 }
@@ -648,16 +649,13 @@ async fn node_lines(
         .collect::<Result<_, BoxError>>()?;
     let transactions = verbose_transactions(client, &txids, batch).await?;
 
-    // Outputs created in this block (legacy and PQ), then every earlier
-    // transaction the block's legacy or PQ inputs reach back to.
-    let mut prevouts: HashMap<(String, u32), PrevOut> = HashMap::new();
-    for tx in &transactions {
-        record_outputs(&mut prevouts, tx);
-    }
+    // Resolve earlier blocks first. Same-block outputs become visible in transaction order.
+    let local: BTreeSet<_> = txids.iter().collect();
+    let mut prevouts = HashMap::new();
     let wanted: BTreeSet<String> = transactions
         .iter()
         .flat_map(|tx| tx.inputs.iter().chain(tx.pq_inputs.iter()))
-        .filter(|(txid, index)| !prevouts.contains_key(&(txid.clone(), *index)))
+        .filter(|(txid, _)| !local.contains(txid))
         .map(|(txid, _)| txid.clone())
         .collect();
     let wanted: Vec<String> = wanted.into_iter().collect();
@@ -666,7 +664,7 @@ async fn node_lines(
         record_outputs(&mut prevouts, &tx);
     }
 
-    let lines = build_block_lines(height, &transactions, &prevouts, include_metadata)?;
+    let lines = build_block_lines(height, &transactions, prevouts, include_metadata)?;
     Ok((hash, lines, lookups))
 }
 
@@ -775,7 +773,7 @@ async fn main() -> Result<(), BoxError> {
         let missing = only_in(&node, &journal);
         let extra = only_in(&journal, &node);
         let receives = node.iter().filter(|line| line.kind == "receive").count();
-        let agrees = node_hash == journal_hash && missing.is_empty() && extra.is_empty();
+        let agrees = node_hash == journal_hash && journal == node;
         if !agrees {
             failures += 1;
         }
@@ -804,6 +802,7 @@ async fn main() -> Result<(), BoxError> {
             "node_receives": receives,
             "node_spends": node.len() - receives,
             "previous_transactions_fetched": lookups,
+            "ordered_match": journal == node,
             "missing_from_journal": missing.iter().take(20).collect::<Vec<_>>(),
             "missing_count": missing.len(),
             "extra_in_journal": extra.iter().take(20).collect::<Vec<_>>(),
@@ -1005,9 +1004,25 @@ mod tests {
         let mix_tx = parse_verbose(&mixed).unwrap();
         let mut prevouts = HashMap::new();
         record_outputs(&mut prevouts, &fund_tx);
-        record_outputs(&mut prevouts, &mix_tx);
+        assert!(build_block_lines(
+            11,
+            &[
+                parse_verbose(&mixed).unwrap(),
+                parse_verbose(&funding).unwrap()
+            ],
+            HashMap::new(),
+            true
+        )
+        .is_err());
+        assert!(build_block_lines(
+            11,
+            &[fund_tx, parse_verbose(&mixed).unwrap()],
+            HashMap::new(),
+            true
+        )
+        .is_ok());
 
-        let lines = build_block_lines(11, &[mix_tx], &prevouts, true).unwrap();
+        let lines = build_block_lines(11, &[mix_tx], prevouts, true).unwrap();
         let spends: Vec<_> = lines.iter().filter(|l| l.kind == "spend").collect();
         // Legacy input 0 is non-indexable (OP_RETURN), so only legacy input 1 is
         // emitted, and PQ inputs 0 and 1 must take indices 2 and 3 (after all

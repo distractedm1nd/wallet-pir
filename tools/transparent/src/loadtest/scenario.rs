@@ -647,7 +647,7 @@ fn recover(job: &Job) -> Result<Value> {
         .iter()
         .map(|s| {
             Ok(ScriptEntry {
-                script: hex::decode(s)?,
+                script: transparent_tools::wallet_key(s)?,
                 required_from: if job.preparing {
                     map.start_height
                 } else {
@@ -912,7 +912,10 @@ pub fn entry(interrupted: Arc<AtomicBool>) -> Result<()> {
     }
     for client in &sample.clients {
         if client.scripts.is_empty()
-            || client.scripts.iter().any(|s| hex::decode(s).is_err())
+            || client
+                .scripts
+                .iter()
+                .any(|s| transparent_tools::wallet_key(s).is_err())
             || client.required_from < sample.start_height
             || client.required_from > sample.anchor_height
         {
@@ -1921,7 +1924,7 @@ fn recover_blocks(job: &Job, observer: HttpObserver) -> Result<Value> {
         .iter()
         .map(|s| {
             Ok(ScriptEntry {
-                script: hex::decode(s)?,
+                script: transparent_tools::wallet_key(s)?,
                 required_from: job.wallet.required_from,
                 origin: ScriptOrigin::Derived,
             })

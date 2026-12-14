@@ -73,7 +73,7 @@ impl Scanner {
             })
             .collect();
         Ok(Self {
-            scripts: scripts.iter().map(|s| s.script.clone()).collect(),
+            scripts: scripts.iter().map(|s| s.script.to_vec()).collect(),
             owned,
             next,
             through,

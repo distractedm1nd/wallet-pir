@@ -95,7 +95,7 @@ fn write_json(path: impl AsRef<Path>, v: &impl Serialize) -> Result<()> {
 fn read_json<T: serde::de::DeserializeOwned>(path: impl AsRef<Path>) -> Result<T> {
     Ok(serde_json::from_slice(&fs::read(path)?)?)
 }
-fn scripts(path: impl AsRef<Path>) -> Result<BTreeSet<Vec<u8>>> {
+fn scripts(path: impl AsRef<Path>) -> Result<BTreeSet<LookupKey>> {
     let raw = fs::read(path)?;
     let mut rest = raw.as_slice();
     let mut result = BTreeSet::new();
@@ -104,7 +104,7 @@ fn scripts(path: impl AsRef<Path>) -> Result<BTreeSet<Vec<u8>>> {
         let n = u32::from_le_bytes(rest[..4].try_into()?) as usize;
         rest = &rest[4..];
         ensure!(rest.len() >= n, "truncated script");
-        result.insert(rest[..n].to_vec());
+        result.insert(LookupKey::from_table_key(&rest[..n]).context("invalid child table key")?);
         rest = &rest[n..];
     }
     Ok(result)
@@ -320,13 +320,13 @@ fn sweep(dataset: &Path, out: &Path, absent_count: usize) -> Result<()> {
     splits.extend(stress.iter().map(|_| "stress".to_string()));
     sample.clients.extend(stress);
 
-    let wallet_scripts: Vec<Vec<Vec<u8>>> = sample
+    let wallet_scripts: Vec<Vec<LookupKey>> = sample
         .clients
         .iter()
         .map(|w| {
             w.scripts
                 .iter()
-                .map(|s| hex::decode(s).map_err(anyhow::Error::from))
+                .map(|s| transparent_tools::sample_key(s))
                 .collect::<Result<_>>()
         })
         .collect::<Result<_>>()?;
@@ -379,6 +379,13 @@ fn sweep(dataset: &Path, out: &Path, absent_count: usize) -> Result<()> {
             .filter(|c| c.geometry == tier && c.sealed)
             .cloned()
             .collect();
+        let child_keys = children
+            .iter()
+            .map(|c| {
+                let keys = scripts(dataset.join("scripts").join(format!("{}.bin", c.shard_id)))?;
+                Ok((c.shard_id, keys))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
         for k in ks {
             let mut manifests: Vec<_> = [100, 1000, 10000]
                 .iter()
@@ -395,9 +402,9 @@ fn sweep(dataset: &Path, out: &Path, absent_count: usize) -> Result<()> {
                 let mut union = BTreeSet::new();
                 let mut entries = 0;
                 for c in group {
-                    let set = scripts(dataset.join("scripts").join(format!("{}.bin", c.shard_id)))?;
+                    let set = &child_keys[&c.shard_id];
                     entries += set.len();
-                    union.extend(set);
+                    union.extend(set.iter().cloned());
                 }
                 // Absence verified against the exact union. Fixed seed, no workload tuning.
                 let absent: Vec<Vec<u8>> = (0..)
@@ -408,7 +415,7 @@ fn sweep(dataset: &Path, out: &Path, absent_count: usize) -> Result<()> {
                         s.extend([0x88, 0xac]);
                         s
                     })
-                    .filter(|s| !union.contains(s))
+                    .filter(|s| !union.contains(&LookupKey::legacy(s.clone())))
                     .take(absent_count)
                     .collect();
                 for (j, m) in [100, 1000, 10000].into_iter().enumerate() {
@@ -426,8 +433,8 @@ fn sweep(dataset: &Path, out: &Path, absent_count: usize) -> Result<()> {
                     let bytes = p.build(&union)?;
                     let validated = p.validate(&bytes)?;
                     // Full set check with sorted mapped values, including legitimate collisions.
-                    let owned: Vec<_> = union.iter().cloned().map(ScriptBytes::new).collect();
-                    let mapped = matching::map_wallet_scripts_keyed(&validated, p.keys()?, &owned);
+                    let owned: Vec<_> = union.iter().cloned().collect();
+                    let mapped = matching::map_wallet_keys_keyed(&validated, p.keys()?, &owned);
                     ensure!(
                         mapped
                             .iter()

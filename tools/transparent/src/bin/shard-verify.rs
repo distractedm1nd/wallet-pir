@@ -397,7 +397,17 @@ fn main() -> Result<(), BoxError> {
                     .iter()
                     .zip(&manifest.page_children)
                     .all(|(child, published)| child.describe(shard.geometry) == *published);
-            let ok = filter_ok && directory_ok && pages_ok;
+            let choice_ok = manifest.directory_choice.as_ref().is_none_or(|published| {
+                built
+                    .choice
+                    .as_ref()
+                    .map(transparent_shard::manifest::encode_directory_choice)
+                    .as_ref()
+                    == Some(published)
+            });
+            let excluded_ok = built.excluded_scripts == manifest.occupancy.excluded_scripts;
+            let salt_ok = built.tag_salt_counter == manifest.tag_salt_counter;
+            let ok = filter_ok && directory_ok && pages_ok && choice_ok && excluded_ok && salt_ok;
             check(
                 &format!("rebuild-{}", entry.shard_id),
                 ok,
@@ -419,6 +429,9 @@ fn main() -> Result<(), BoxError> {
                 "filter": filter_ok,
                 "directory": directory_ok,
                 "pages": pages_ok,
+                "directory_choice": choice_ok,
+                "excluded_scripts": excluded_ok,
+                "tag_salt_counter": salt_ok,
                 "seconds": started.elapsed().as_secs_f64(),
             }));
         }

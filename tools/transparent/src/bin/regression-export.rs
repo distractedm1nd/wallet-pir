@@ -68,18 +68,23 @@ fn main() -> Result<(), Error> {
     let scripts = specs
         .iter()
         .flat_map(|s| s.scripts.iter())
-        .map(|s| Ok(hex::decode(s)?))
+        .map(|s| Ok(transparent_tools::sample_key(s)?))
         .collect::<Result<BTreeSet<_>, Error>>()?;
-    let mut events: BTreeMap<String, Vec<EventRecord>> =
-        scripts.iter().map(|s| (hex::encode(s), vec![])).collect();
+    let mut events: BTreeMap<String, Vec<EventRecord>> = scripts
+        .iter()
+        .map(|s| {
+            (
+                hex::encode(s.to_table_key().expect("validated table key")),
+                vec![],
+            )
+        })
+        .collect();
     let mut count = 0;
     for h in 0..=end {
         for (key, event) in store.events_at(h)?.unwrap_or_default() {
-            let transparent_filter::LookupKey::Legacy(script) = key else {
-                continue;
-            };
-            let raw = script.as_slice();
-            if scripts.contains(raw) {
+            if scripts.contains(&key) {
+                let table_key = key.to_table_key().ok_or("unindexable regression key")?;
+                let raw = table_key.as_ref();
                 count += 1;
                 if count > a.max_events {
                     return Err(
