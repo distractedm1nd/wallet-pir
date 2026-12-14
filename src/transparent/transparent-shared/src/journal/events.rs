@@ -132,7 +132,10 @@ fn check_extent(entry: BlockEntry, end: u64) -> Result<u64, EventStoreError> {
         .checked_sub(entry.offset)
         .ok_or_else(|| EventStoreError::Invariant("invalid committed block extent".into()))?;
     if entry.event_count > available / (EVENT_BYTES as u64 + 7)
-        || (entry.event_count == 0 && available != 0)
+        || available
+            > entry
+                .event_count
+                .saturating_mul((MAX_SCRIPT_BYTES + MAX_EVENT_BYTES + 7) as u64)
     {
         return Err(EventStoreError::Invariant(
             "event count disagrees with journal extent".into(),
@@ -1041,7 +1044,14 @@ mod tests {
                 pq: true,
             }),
         );
-        let block = vec![receive(START as u32, 1), pq_receive, pq_spend];
+        let block = vec![
+            (
+                LookupKey::legacy(pq_key.raw_bytes()),
+                receive(START as u32, 1).1,
+            ),
+            pq_receive,
+            pq_spend,
+        ];
         {
             let mut store = store(dir.path());
             assert_eq!(store.version(), STORE_VERSION);
@@ -1060,19 +1070,21 @@ mod tests {
     fn inline_scripts_preserve_order_and_counts_at_the_block_limit() {
         let dir = tempfile::tempdir().unwrap();
         let mut writer = store(dir.path());
-        let legacy = |len| {
+        let legacy = |len, tag| {
             (
                 LookupKey::Legacy(ScriptBytes::new(vec![0x51; len])),
-                receive(100, 1).1,
+                receive(100, tag).1,
             )
         };
         let events = vec![
-            legacy(MAX_SCRIPT_BYTES),
+            legacy(MAX_SCRIPT_BYTES, 1),
             receive(100, 2),
-            (legacy(65_536).0, receive(100, 3).1),
+            legacy(65_536, 3),
+            legacy(10_000, 4),
+            legacy(10_001, 5),
         ];
         assert!(writer
-            .append_block(START, hash(1), &[legacy(MAX_SCRIPT_BYTES + 1)])
+            .append_block(START, hash(1), &[legacy(MAX_SCRIPT_BYTES + 1, 6)])
             .is_err());
         assert!(writer
             .append_block(START, hash(1), &[receive(101, 1)])
@@ -1080,13 +1092,13 @@ mod tests {
         writer.append_block(START, hash(1), &events).unwrap();
         writer.commit().unwrap();
         assert!(!dir.path().join("display-v2x").exists());
-        assert_eq!(writer.events_stored(), 3);
+        assert_eq!(writer.events_stored(), 5);
         let mut reader = EventStore::open_existing(dir.path()).unwrap();
-        assert_eq!(reader.events_stored(), 3);
+        assert_eq!(reader.events_stored(), 5);
         assert_eq!(reader.events_at(START).unwrap().unwrap(), events);
         assert!(reader.rollback_to(None).is_err());
         writer.rollback_to(Some(u64::MAX)).unwrap();
-        assert_eq!(writer.events_stored(), 3);
+        assert_eq!(writer.events_stored(), 5);
         writer.rollback_to(None).unwrap();
         reader.refresh().unwrap();
         assert_eq!(reader.events_stored(), 0);
@@ -1114,6 +1126,52 @@ mod tests {
         assert!(!reader
             .still_committed(START, reader.block_at(START).unwrap())
             .unwrap());
+    }
+
+    #[test]
+    fn invalid_kind_and_mismatched_snapshot_height_are_rejected() {
+        use std::os::unix::fs::FileExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = store(dir.path());
+        writer
+            .append_block(START, hash(1), &[receive(100, 1)])
+            .unwrap();
+        let entry = writer.block_at(START).unwrap();
+        assert!(read_event_record_version(
+            &writer.events,
+            entry,
+            writer.events_len,
+            STORE_VERSION,
+            START + 1
+        )
+        .is_err());
+        writer.events.write_all_at(&[2], 0).unwrap();
+        assert!(writer.events_at(START).is_err());
+    }
+
+    #[test]
+    fn index_write_failure_restores_both_files_before_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = store(dir.path());
+        writer
+            .append_block(START, hash(1), &[receive(100, 1)])
+            .unwrap();
+        writer.commit().unwrap();
+        let read_only = File::open(dir.path().join("blocks.bin")).unwrap();
+        let index = std::mem::replace(&mut writer.index, read_only);
+        assert!(writer
+            .append_block(START + 1, hash(2), &[receive(101, 2)])
+            .is_err());
+        assert_eq!(writer.events.metadata().unwrap().len(), writer.events_len);
+        assert_eq!(index.metadata().unwrap().len(), BLOCK_RECORD_BYTES as u64);
+        assert_eq!(writer.events_stored(), 1);
+        writer.index = index;
+        let retry = vec![spend(101, 1)];
+        writer.append_block(START + 1, hash(3), &retry).unwrap();
+        writer.commit().unwrap();
+        let reader = EventStore::open_existing(dir.path()).unwrap();
+        assert_eq!(reader.events_stored(), 2);
+        assert_eq!(reader.events_at(START + 1).unwrap(), Some(retry));
     }
 
     #[test]
@@ -1347,6 +1405,24 @@ mod durability_tests {
     }
 }
 
+/// Each decoder owns its position, so concurrent reads can share a descriptor.
+/// Large prevout scripts go directly into their destination buffers.
+struct BlockReader<'a> {
+    file: &'a File,
+    offset: u64,
+    end: u64,
+}
+
+impl Read for BlockReader<'_> {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        use std::os::unix::fs::FileExt;
+        let count = (self.end - self.offset).min(bytes.len() as u64) as usize;
+        self.file.read_exact_at(&mut bytes[..count], self.offset)?;
+        self.offset += count as u64;
+        Ok(count)
+    }
+}
+
 /// Decode one indexed record from a locked journal or immutable suffix snapshot.
 pub fn read_event_record_version(
     file: &File,
@@ -1355,19 +1431,22 @@ pub fn read_event_record_version(
     version: u16,
     height: u64,
 ) -> Result<Option<Vec<(LookupKey, TransparentEvent)>>, EventStoreError> {
-    use std::os::unix::fs::FileExt;
     if version != STORE_VERSION {
         return Err(EventStoreError::Invariant(
             "unsupported journal snapshot version".into(),
         ));
     }
     let available = check_extent(entry, end)?;
-    let len = usize::try_from(available)
-        .map_err(|_| EventStoreError::Invariant("block extent overflow".into()))?;
-    let mut bytes = vec![0; len];
-    file.read_exact_at(&mut bytes, entry.offset)?;
-    let mut reader = &bytes[..];
-    let mut events = Vec::with_capacity(entry.event_count as usize);
+    if available == 0 {
+        return Ok(Some(Vec::new()));
+    }
+    let mut reader = std::io::BufReader::new(BlockReader {
+        file,
+        offset: entry.offset,
+        end,
+    })
+    .take(available);
+    let mut events = Vec::new();
     for _ in 0..entry.event_count {
         let mut kind = [0u8; 1];
         reader.read_exact(&mut kind)?;
@@ -1379,14 +1458,20 @@ pub fn read_event_record_version(
                 "stored lookup key claims {length} bytes"
             )));
         }
-        let mut raw_key = vec![0u8; length];
-        reader.read_exact(&mut raw_key)?;
         let key = match kind[0] {
-            KEY_KIND_LEGACY => LookupKey::Legacy(ScriptBytes::new(raw_key)),
+            KEY_KIND_LEGACY => {
+                let mut raw_key = vec![0u8; length];
+                reader.read_exact(&mut raw_key)?;
+                LookupKey::Legacy(ScriptBytes::new(raw_key))
+            }
             KEY_KIND_PQ => {
-                let bytes: [u8; PQ_LOOKUP_KEY_BYTES] = raw_key.try_into().map_err(|_| {
-                    EventStoreError::Invariant("stored PQ lookup key is not 34 bytes".into())
-                })?;
+                if length != PQ_LOOKUP_KEY_BYTES {
+                    return Err(EventStoreError::Invariant(
+                        "stored PQ lookup key is not 34 bytes".into(),
+                    ));
+                }
+                let mut bytes = [0; PQ_LOOKUP_KEY_BYTES];
+                reader.read_exact(&mut bytes)?;
                 LookupKey::Pq(PqLookupKey::from_bytes(bytes))
             }
             other => {
@@ -1401,9 +1486,9 @@ pub fn read_event_record_version(
         if !(EVENT_BYTES..=MAX_EVENT_BYTES).contains(&event_length) {
             return Err(EventStoreError::Invariant("invalid event length".into()));
         }
-        let mut event_bytes = vec![0u8; event_length];
-        reader.read_exact(&mut event_bytes)?;
-        let event = TransparentEvent::from_bytes(&event_bytes)?;
+        let mut event_bytes = [0u8; MAX_EVENT_BYTES];
+        reader.read_exact(&mut event_bytes[..event_length])?;
+        let event = TransparentEvent::from_bytes(&event_bytes[..event_length])?;
         if key.is_pq() != event.is_pq() {
             return Err(EventStoreError::Invariant(
                 "stored lookup key kind disagrees with event PQ flag".into(),
@@ -1416,7 +1501,7 @@ pub fn read_event_record_version(
         }
         events.push((key, event));
     }
-    if !reader.is_empty() {
+    if reader.limit() != 0 {
         return Err(EventStoreError::Invariant(
             "block count differs from its extent".into(),
         ));
