@@ -50,6 +50,8 @@ pub(crate) fn source_tagged(tag: u8, id: u32, outputs: usize) -> TransparentDisp
         script: p2pkh(u8::MAX),
     };
     TransparentDisplayRecordV2x {
+        nsm_burn: 0,
+        pq_output_formats: Vec::new(),
         record: TransparentDisplayRecord {
             txid: Txid(Sha256::digest(&seed).into()),
             coinbase: false,

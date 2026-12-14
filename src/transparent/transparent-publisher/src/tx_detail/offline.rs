@@ -455,6 +455,8 @@ pub fn synthetic_sources(
                 })
                 .collect();
             TransparentDisplayRecordV2x {
+                nsm_burn: 0,
+                pq_output_formats: Vec::new(),
                 record: TransparentDisplayRecord {
                     txid,
                     coinbase: false,

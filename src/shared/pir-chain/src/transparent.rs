@@ -145,6 +145,8 @@ pub struct TransparentTransaction {
     pub transaction_index: u16,
     pub coinbase: bool,
     pub fee: Fee,
+    /// ZIP 233 monetary removal in zatoshis, separate from the miner fee.
+    pub nsm_burn: u64,
     /// How many transparent (legacy + PQ) inputs spend an earlier output; a coinbase
     /// input does not.
     pub transparent_input_count: u32,
@@ -301,13 +303,9 @@ impl FetchedBlock {
 
     /// The block serialized in `raw`, which must hold exactly one block.
     pub fn from_exact_bytes(raw: &[u8]) -> Result<Self, NodeError> {
-        let mut cursor = raw;
-        let block = Block::zcash_deserialize(&mut cursor)
-            .map_err(|error| NodeError::Block(error.to_string()))?;
-        if !cursor.is_empty() {
-            return Err(NodeError::Block("trailing bytes after the block".into()));
-        }
-        Ok(Self(Arc::new(block)))
+        Block::from_exact_bytes(raw)
+            .map(|block| Self(Arc::new(block)))
+            .map_err(|error| NodeError::Block(error.to_string()))
     }
 
     /// The block hash in protocol byte order.
@@ -372,6 +370,31 @@ impl FetchedBlock {
     }
 }
 
+fn output_at(
+    legacy: &[crate::chain::Output],
+    pq: &[ChainPqOutput],
+    index: u32,
+) -> Option<ResolvedOutput> {
+    let index = index as usize;
+    if index < legacy.len() {
+        Some(ResolvedOutput::Legacy(legacy[index].clone()))
+    } else {
+        pq.get(index - legacy.len())
+            .cloned()
+            .map(ResolvedOutput::Pq)
+    }
+}
+
+fn lookup_error(outpoint: &OutPoint, source: BoxError) -> ExtractError {
+    match source.downcast::<ExtractError>() {
+        Ok(error) => *error,
+        Err(source) => ExtractError::Lookup {
+            outpoint: label(outpoint),
+            source,
+        },
+    }
+}
+
 /// Every transaction's transparent parts. Same-block spends resolve from this
 /// block's own outputs (both legacy `0..n-1` and PQ `n..n+m-1`) before `previous`
 /// is consulted.
@@ -380,16 +403,34 @@ pub(crate) fn extract(
     previous: &mut impl PreviousOutputs,
     _height: u32,
 ) -> Result<Vec<TransparentTransaction>, ExtractError> {
-    // Outputs created by earlier transactions in this block, keyed by shared
-    // outpoint, for same-block spends. Inserted after each transaction's inputs
-    // resolve so a transaction cannot spend an output created later in the block.
-    let mut created: HashMap<OutPoint, ResolvedOutput> = HashMap::new();
+    // A cache or database can already contain later transactions in this block.
+    // Resolve every local reference by position before consulting either one.
+    let block_positions: HashMap<_, _> = transactions
+        .iter()
+        .enumerate()
+        .map(|(pos, tx)| (tx.hash(), pos))
+        .collect();
     let mut extracted = Vec::with_capacity(transactions.len());
     for (transaction_index, transaction) in transactions.iter().enumerate() {
         // A transaction index beyond u16 would silently alias another transaction's
         // events. No Zcash block comes close, which is why it is checked.
         let transaction_index = u16::try_from(transaction_index)
             .map_err(|_| ExtractError::BlockTooLarge(transactions.len()))?;
+        let local_output = |point: &OutPoint| -> Result<Option<ResolvedOutput>, ExtractError> {
+            let Some(&position) = block_positions.get(&point.hash) else {
+                return Ok(None);
+            };
+            if position >= usize::from(transaction_index) {
+                return Err(ExtractError::Metadata(format!(
+                    "input references the same or a later transaction {}",
+                    label(point)
+                )));
+            }
+            let parent = &transactions[position];
+            let output = output_at(parent.outputs(), parent.pq_outputs(), point.index)
+                .ok_or_else(|| ExtractError::MissingPreviousOutput(label(point)))?;
+            Ok(Some(output))
+        };
         let coinbase = transaction.is_coinbase();
         let mut prevouts = HashMap::new();
         let mut seen_outpoints = std::collections::HashSet::new();
@@ -398,8 +439,8 @@ pub(crate) fn extract(
             let ChainInput::PrevOut { outpoint, .. } = input else {
                 continue;
             };
-            let output = match created.get(outpoint) {
-                Some(ResolvedOutput::Legacy(output)) => output.clone(),
+            let output = match local_output(outpoint)? {
+                Some(ResolvedOutput::Legacy(output)) => output,
                 Some(ResolvedOutput::Pq(_)) => {
                     return Err(ExtractError::Metadata(format!(
                         "legacy input spends PQ output {}",
@@ -409,10 +450,7 @@ pub(crate) fn extract(
                 None => {
                     let found = previous
                         .previous_output(outpoint.hash.0, outpoint.index)
-                        .map_err(|source| ExtractError::Lookup {
-                            outpoint: label(outpoint),
-                            source,
-                        })?
+                        .map_err(|source| lookup_error(outpoint, source))?
                         .ok_or_else(|| ExtractError::MissingPreviousOutput(label(outpoint)))?;
                     crate::chain::Output {
                         value: crate::chain::Amount::try_from(found.value)
@@ -437,8 +475,8 @@ pub(crate) fn extract(
         }
         let mut pq_inputs = Vec::with_capacity(transaction.pq_inputs().len());
         for (pq_input_index, outpoint) in transaction.pq_inputs().iter().enumerate() {
-            let spent = match created.get(outpoint) {
-                Some(ResolvedOutput::Pq(output)) => chain_pq_output(output),
+            let spent = match local_output(outpoint)? {
+                Some(ResolvedOutput::Pq(output)) => chain_pq_output(&output),
                 Some(ResolvedOutput::Legacy(_)) => {
                     return Err(ExtractError::Metadata(format!(
                         "PQ input spends legacy output {}",
@@ -448,11 +486,10 @@ pub(crate) fn extract(
                 None => {
                     let found = previous
                         .previous_pq_output(outpoint.hash.0, outpoint.index)
-                        .map_err(|source| ExtractError::Lookup {
-                            outpoint: label(outpoint),
-                            source,
-                        })?
+                        .map_err(|source| lookup_error(outpoint, source))?
                         .ok_or_else(|| ExtractError::MissingPreviousOutput(label(outpoint)))?;
+                    crate::chain::Amount::try_from(found.value)
+                        .map_err(|e| ExtractError::Metadata(e.to_string()))?;
                     if found.outpoint_index != outpoint.index {
                         return Err(ExtractError::Metadata(format!(
                             "resolved PQ output index {} does not match outpoint {}",
@@ -488,6 +525,7 @@ pub(crate) fn extract(
             transaction_index,
             coinbase,
             fee,
+            nsm_burn: transaction.nsm_burn,
             transparent_input_count,
             has_shielded_components: transaction.has_shielded_data(),
             outputs: transaction
@@ -506,25 +544,6 @@ pub(crate) fn extract(
                 .collect(),
             pq_inputs,
         });
-        let txid = transaction.hash();
-        for (index, output) in transaction.outputs().iter().enumerate() {
-            created.insert(
-                OutPoint {
-                    hash: txid,
-                    index: index as u32,
-                },
-                ResolvedOutput::Legacy(output.clone()),
-            );
-        }
-        for output in transaction.pq_outputs() {
-            created.insert(
-                OutPoint {
-                    hash: txid,
-                    index: output.outpoint_index,
-                },
-                ResolvedOutput::Pq(output.clone()),
-            );
-        }
     }
     Ok(extracted)
 }
@@ -652,28 +671,22 @@ mod rpc {
             self.lookups += 1;
             let found = self
                 .runtime
-                .block_on(self.client.transparent_transactions(&[outpoint.hash.0]))?
+                .block_on(self.client.prevout_batch(&[outpoint.hash]))?
                 .pop()
                 .flatten();
             let Some(transaction) = found else {
                 return Ok(None);
             };
             self.cache.insert_transaction(&transaction);
-            let legacy_len = transaction.outputs().len();
-            let idx = outpoint.index as usize;
-            let output = if idx < legacy_len {
-                Some(ResolvedOutput::Legacy(transaction.outputs()[idx].clone()))
-            } else {
-                transaction
-                    .pq_outputs()
-                    .get(idx - legacy_len)
-                    .cloned()
-                    .map(ResolvedOutput::Pq)
-            };
+            let output = output_at(
+                transaction.outputs(),
+                transaction.pq_outputs(),
+                outpoint.index,
+            );
             if output.is_none() {
                 tracing::warn!(
                     outpoint = %label(outpoint),
-                    legacy_outputs = legacy_len,
+                    legacy_outputs = transaction.outputs().len(),
                     pq_outputs = transaction.pq_outputs().len(),
                     "previous transaction has no output at this index"
                 );
@@ -694,9 +707,11 @@ mod rpc {
             };
             match self.resolve(&outpoint)? {
                 Some(ResolvedOutput::Legacy(output)) => Ok(Some(chain_output(&output))),
-                Some(ResolvedOutput::Pq(_)) => {
-                    Err(format!("legacy input references PQ output {}", label(&outpoint)).into())
-                }
+                Some(ResolvedOutput::Pq(_)) => Err(ExtractError::Metadata(format!(
+                    "legacy input spends PQ output {}",
+                    label(&outpoint)
+                ))
+                .into()),
                 None => Ok(None),
             }
         }
@@ -712,9 +727,11 @@ mod rpc {
             };
             match self.resolve(&outpoint)? {
                 Some(ResolvedOutput::Pq(output)) => Ok(Some(chain_pq_output(&output))),
-                Some(ResolvedOutput::Legacy(_)) => {
-                    Err(format!("PQ input references legacy output {}", label(&outpoint)).into())
-                }
+                Some(ResolvedOutput::Legacy(_)) => Err(ExtractError::Metadata(format!(
+                    "PQ input spends legacy output {}",
+                    label(&outpoint)
+                ))
+                .into()),
                 None => Ok(None),
             }
         }
@@ -723,13 +740,12 @@ mod rpc {
     impl NodeClient {
         /// The block at `height`, from its raw serialization.
         pub async fn fetch_block(&self, height: u64) -> Result<FetchedBlock, NodeError> {
-            FetchedBlock::from_bytes(&self.raw_block(height.to_string()).await?)
+            FetchedBlock::from_exact_bytes(&self.raw_block(height.to_string()).await?)
         }
 
         /// `fetched`'s transparent parts at `height`, resolving spent outputs from the
         /// block itself, then `cache`, then the node in batches of [`PREVOUT_BATCH`].
-        /// The block's own transactions enter the cache first, so a later block spending
-        /// them needs no lookup.
+        /// Cache this block's outputs only after extraction succeeds.
         pub async fn transparent_block(
             &self,
             height: u64,
@@ -737,9 +753,6 @@ mod rpc {
             cache: &mut OutputCache,
         ) -> Result<TransparentBlock, ExtractError> {
             let event_height = u32::try_from(height).map_err(|_| ExtractError::Height(height))?;
-            for transaction in &fetched.0.transactions {
-                cache.insert_transaction(transaction);
-            }
             let batched = self.prefetch(cache, &fetched.0.transactions).await?;
             let runtime = tokio::runtime::Handle::current();
             let client = self.clone();
@@ -764,11 +777,15 @@ mod rpc {
             .await
             .map_err(|e| ExtractError::Metadata(e.to_string()))?;
             *cache = owned;
+            let transactions = result?;
+            for transaction in &fetched.0.transactions {
+                cache.insert_transaction(transaction);
+            }
             Ok(TransparentBlock {
                 height: event_height,
                 hash: fetched.hash(),
                 parent: fetched.parent(),
-                transactions: result?,
+                transactions,
                 // The pre-pass did the fetching; stragglers are counted with it.
                 lookups: lookups + batched,
                 cache_hits,
@@ -784,86 +801,37 @@ mod rpc {
         ) -> Result<u64, NodeError> {
             let mut wanted = Vec::new();
             let mut seen = HashSet::new();
-            let mut in_block = HashSet::new();
+            let in_block: HashSet<_> = transactions.iter().map(|tx| tx.hash()).collect();
             for transaction in transactions {
-                for input in transaction.inputs() {
-                    let ChainInput::PrevOut { outpoint, .. } = input else {
-                        continue;
-                    };
-                    if in_block.contains(&outpoint.hash)
-                        || cache.get(outpoint).is_some()
-                        || !seen.insert(outpoint.hash)
+                for point in transaction
+                    .inputs()
+                    .iter()
+                    .filter_map(ChainInput::outpoint)
+                    .chain(transaction.pq_inputs().iter().copied())
+                {
+                    if !in_block.contains(&point.hash)
+                        && cache.get(&point).is_none()
+                        && seen.insert(point.hash)
                     {
-                        continue;
+                        wanted.push(point.hash);
                     }
-                    wanted.push(outpoint.hash.0);
                 }
-                for outpoint in transaction.pq_inputs() {
-                    if in_block.contains(&outpoint.hash)
-                        || cache.get(outpoint).is_some()
-                        || !seen.insert(outpoint.hash)
-                    {
-                        continue;
-                    }
-                    wanted.push(outpoint.hash.0);
-                }
-                in_block.insert(transaction.hash());
             }
             let mut fetched = 0u64;
-            for chunk in wanted.chunks(PREVOUT_BATCH) {
-                for transaction in self
-                    .transparent_transactions(chunk)
-                    .await?
-                    .into_iter()
-                    .flatten()
-                {
+            let mut pending = wanted.as_slice();
+            let mut width = PREVOUT_BATCH;
+            while !pending.is_empty() {
+                let batch = self
+                    .prevout_batch(&pending[..pending.len().min(width)])
+                    .await?;
+                width = batch.len();
+                pending = &pending[width..];
+                for transaction in batch.into_iter().flatten() {
                     cache.insert_transaction(&transaction);
                     fetched += 1;
                 }
             }
             Ok(fetched)
-        }
-
-        /// Transactions by protocol-order ID in one JSON-RPC 2.0 batch, each identity
-        /// verified, `None` where the node does not have one (-5).
-        async fn transparent_transactions(
-            &self,
-            txids: &[[u8; 32]],
-        ) -> Result<Vec<Option<Transaction>>, NodeError> {
-            let entries = self
-                .batch::<String>(
-                    "getrawtransaction",
-                    txids
-                        .iter()
-                        .map(|txid| json!([crate::hash::display(txid), 0]))
-                        .collect(),
-                )
-                .await?;
-            txids
-                .iter()
-                .zip(entries)
-                .map(|(txid, entry)| {
-                    let displayed = crate::hash::display(txid);
-                    let raw_hex = match entry {
-                        Ok(raw) => raw,
-                        // "No information available about transaction".
-                        Err((-5, _)) => return Ok(None),
-                        Err((code, message)) => return Err(NodeError::Rpc(code, message)),
-                    };
-                    let raw = hex::decode(raw_hex)?;
-                    let transaction =
-                        Transaction::zcash_deserialize(&mut raw.as_slice()).map_err(|error| {
-                            NodeError::Transaction(displayed.clone(), error.to_string())
-                        })?;
-                    if transaction.hash().0 != *txid {
-                        return Err(NodeError::Transaction(
-                            displayed,
-                            "returned transaction identity differs".into(),
-                        ));
-                    }
-                    Ok(Some(transaction))
-                })
-                .collect()
         }
 
         /// One JSON-RPC call whose result is returned as raw JSON, for tools that
@@ -1330,6 +1298,8 @@ mod tests {
         // NSM burn (500) is not misreported as miner fee (1_000).
         assert!(!b10.transactions[1].coinbase);
         assert_eq!(b10.transactions[1].fee, Fee::Exact(1_000));
+        assert_eq!(b10.transactions[1].nsm_burn, 500);
+        assert_eq!(b10.transactions[0].nsm_burn, 0);
         assert_eq!(b10.transactions[1].transparent_input_count, 1);
         assert_eq!(b10.transactions[1].pq_outputs[0].outpoint_index, 0);
 
@@ -1426,7 +1396,7 @@ mod tests {
         let fwd_parsed = parse_block(&[pq_spend_same_block.bytes(), cb.bytes()]);
         assert!(matches!(
             fwd_parsed.transparent(20, &mut NoPrevouts),
-            Err(ExtractError::MissingPreviousOutput(_))
+            Err(ExtractError::Metadata(_))
         ));
 
         // Cross-kind: legacy input spending PQ output (index 1) must fail.

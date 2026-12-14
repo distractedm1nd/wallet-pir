@@ -302,3 +302,38 @@ async fn a_database_carrying_either_pruning_marker_is_refused_at_open() {
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_database_reader_rejects_a_later_pq_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config {
+        cache_dir: dir.path().to_path_buf(),
+        ephemeral: false,
+        ..Config::default()
+    };
+    let mut primary = FinalizedState::new(&config, &NodeNetwork::Mainnet).unwrap();
+    let genesis =
+        Block::zcash_deserialize(&zakura_test::vectors::BLOCK_MAINNET_GENESIS_BYTES[..]).unwrap();
+    commit(&mut primary, &genesis);
+    let cb = v7_coinbase(1, &[(11_000, P2PKH)], &[]);
+    let parent = V7Tx {
+        inputs: vec![spend(&cb, 0)],
+        pq_outputs: vec![(10_000, [7; 32])],
+        fee: 1_000,
+        ..Default::default()
+    }
+    .build();
+    let spender = V7Tx {
+        pq_inputs: vec![pq_spend(&parent, 0)],
+        outputs: vec![(9_000, P2PKH.to_vec())],
+        fee: 1_000,
+        ..Default::default()
+    }
+    .build();
+    // Direct insertion bypasses block validation, so the index includes the later parent.
+    let reversed = child(&genesis, &[cb, spender, parent]);
+    commit(&mut primary, &reversed);
+    let reader = StateReader::open(dir.path(), Network::Mainnet).unwrap();
+    assert!(matches!(reader.transparent_block(1),
+        Err(ExtractError::Metadata(reason)) if reason.contains("later transaction")));
+}

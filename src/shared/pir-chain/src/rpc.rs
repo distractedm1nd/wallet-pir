@@ -180,6 +180,44 @@ impl NodeClient {
         Ok(hex::decode(raw)?)
     }
 
+    /// Resolve the longest attempted prefix that fits the response limit.
+    /// Callers consume it before requesting the suffix so parent data stays bounded.
+    #[cfg(any(feature = "transparent", feature = "enhance"))]
+    pub(crate) async fn prevout_batch(
+        &self,
+        mut txids: &[crate::chain::Hash],
+    ) -> Result<Vec<Option<crate::chain::Transaction>>, NodeError> {
+        let entries = loop {
+            let params = txids.iter().map(|id| json!([id.to_string(), 0])).collect();
+            match self.batch::<String>("getrawtransaction", params).await {
+                Err(NodeError::Oversized(_)) if txids.len() > 1 => {
+                    txids = &txids[..txids.len() / 2];
+                }
+                result => break result?,
+            }
+        };
+        txids
+            .iter()
+            .zip(entries)
+            .map(|(id, entry)| {
+                let raw = match entry {
+                    Ok(raw) => hex::decode(raw)?,
+                    Err((-5, _)) => return Ok(None),
+                    Err((code, message)) => return Err(NodeError::Rpc(code, message)),
+                };
+                let tx = crate::chain::Transaction::from_exact_bytes(&raw)
+                    .map_err(|error| NodeError::Transaction(id.to_string(), error.to_string()))?;
+                if tx.hash() != *id {
+                    return Err(NodeError::Transaction(
+                        id.to_string(),
+                        "returned transaction identity differs".into(),
+                    ));
+                }
+                Ok(Some(tx))
+            })
+            .collect()
+    }
+
     /// One JSON-RPC 1.0 call to the node.
     // Unused by an RPC-only build that selects no product adapter.
     #[allow(dead_code)]
@@ -344,6 +382,74 @@ pub(crate) mod tests {
         let ranked = NodeClient::ranked(&nodes, ours).await.unwrap();
         assert_eq!(order(ranked), expected);
         assert!(NodeClient::ranked(&[down, other], ours).await.is_err());
+    }
+
+    #[cfg(all(feature = "testing-node", feature = "transparent", feature = "enhance"))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn both_readers_split_large_prevout_batches_and_fail_on_an_oversized_singleton() {
+        use crate::enhance::Prevouts;
+        use crate::testing::{self, Mixed, SharedChain, spend, spend_outpoint, transfer};
+        use crate::transparent::{ExtractError, OutputCache};
+
+        // Each parent fits alone. Four parents require two halvings.
+        let chain = SharedChain::default();
+        let parents: Vec<_> = (1..=4)
+            .map(|tag| transfer(vec![spend_outpoint([tag; 32], 0)], &[(100, &[tag; 20_000])]))
+            .collect();
+        let tx = Mixed::new(parents.iter().map(|tx| spend(tx, 0)).collect(), &[300], 0).build();
+        {
+            let mut node = chain.lock().unwrap();
+            for parent in &parents {
+                node.add_transaction(parent);
+            }
+            node.push_block(1, &[tx], 0);
+        }
+        let (url, _) = testing::serve_chain(chain.clone()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let credentials = Credentials::cached_cookie(&testing::cookie(dir.path())).unwrap();
+        let rpc = NodeClient::configured(
+            url,
+            credentials,
+            "prevout-test",
+            HttpPolicy {
+                response_limit: 65_536,
+                ..HttpPolicy::SHARED
+            },
+        )
+        .unwrap();
+        let block = rpc.fetch_block(1).await.unwrap();
+        let read = rpc
+            .transparent_block(1, block.clone(), &mut OutputCache::new(4))
+            .await
+            .unwrap();
+        assert_eq!(read.lookups, 4);
+        assert_eq!(
+            read.transactions[0]
+                .inputs
+                .iter()
+                .map(|i| i.spent.script[0])
+                .collect::<Vec<_>>(),
+            [1, 2, 3, 4]
+        );
+        assert_eq!(chain.lock().unwrap().batches, 6);
+        let (_, actions) = rpc.enhance_actions(1, &Prevouts::new(4)).await.unwrap();
+        assert_eq!(actions[0].fee_zatoshis, Some(100));
+        assert_eq!(chain.lock().unwrap().batches, 12);
+
+        chain
+            .lock()
+            .unwrap()
+            .transactions
+            .insert(parents[0].txid_display(), "00".repeat(40_000));
+        assert!(matches!(
+            rpc.transparent_block(1, block, &mut OutputCache::new(4))
+                .await,
+            Err(ExtractError::Node(NodeError::Oversized(65_536)))
+        ));
+        assert!(matches!(
+            rpc.enhance_actions(1, &Prevouts::new(4)).await,
+            Err(NodeError::Oversized(65_536))
+        ));
     }
 
     /// A bounded client refuses a body over its bound, declared or not.
