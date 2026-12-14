@@ -315,7 +315,9 @@ async fn the_database_reader_rejects_a_later_pq_parent() {
     let genesis =
         Block::zcash_deserialize(&zakura_test::vectors::BLOCK_MAINNET_GENESIS_BYTES[..]).unwrap();
     commit(&mut primary, &genesis);
-    let cb = v7_coinbase(1, &[(11_000, P2PKH)], &[]);
+    // The node index requires a balance for this key before it records the debit.
+    // The spender references the later parent by transaction ID.
+    let cb = v7_coinbase(1, &[(11_000, P2PKH)], &[(10_000, [7; 32])]);
     let parent = V7Tx {
         inputs: vec![spend(&cb, 0)],
         pq_outputs: vec![(10_000, [7; 32])],
