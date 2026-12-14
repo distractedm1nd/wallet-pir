@@ -725,7 +725,10 @@ fn misdirected_421_refused() {
     // The edge sends archive-tier paths to the archive owner, which refuses
     // the recent revision with 421.
     http.reroute = Some(Box::new(|path| {
-        path.replace("/v2/txid/recent/", "/v2/txid/archive/")
+        path.replace(
+            "/transparent/v1/txid/recent/",
+            "/transparent/v1/txid/archive/",
+        )
     }));
     let mut client = env.client();
     assert_eq!(

@@ -3143,7 +3143,7 @@ fn transcript(log: &Log, map: &ShardMap) -> Vec<(String, usize)> {
 
 /// Directory queries the service saw for shard `shard_id`.
 fn directory_queries(log: &Log, shard_id: u64) -> usize {
-    let prefix = format!("/v2/shards/{shard_id}/");
+    let prefix = format!("/transparent/v1/shards/{shard_id}/");
     log.sent
         .iter()
         .filter(|(route, _)| route.starts_with(&prefix) && route.ends_with("/query/directory"))
@@ -3616,13 +3616,14 @@ async fn an_overload_after_a_failed_entry_retries_with_the_honest_transcript() {
             .sent
             .iter()
             .position(|(route, _)| {
-                route.starts_with("/v2/shards/1/") && route.contains("/query/pages")
+                route.starts_with("/transparent/v1/shards/1/") && route.contains("/query/pages")
             })
             .expect("a page query");
         log.sent[refused + 1..]
             .iter()
             .filter(|(route, _)| {
-                route.starts_with("/v2/shards/1/") && route.ends_with("/query/directory")
+                route.starts_with("/transparent/v1/shards/1/")
+                    && route.ends_with("/query/directory")
             })
             .cloned()
             .collect()
