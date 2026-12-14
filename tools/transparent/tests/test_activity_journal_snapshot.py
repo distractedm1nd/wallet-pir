@@ -954,8 +954,7 @@ class Stage(Fixture):
         record = self.record(snapshot)
         self.staged(snapshot, record, original)
         self.assertGreaterEqual(record['snapshot']['blocks'], record['before']['blocks'])
-        with S.ProductionLock({'type':'pinned_host', 'machine_id':MACHINE}):
-            pass
+        self.wait(lambda: self.lock_free())  # Detached owner drops the inherited lock fd on exit.
 
     def test_unknown_owner_outcome_is_not_inferred(self):
         snapshot = self.snapshot(self.request(bounds={'precopy_seconds':1, 'stop_seconds':1, 'copy_seconds':1,
