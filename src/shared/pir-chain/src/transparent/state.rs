@@ -157,16 +157,18 @@ impl StateReader {
 
     /// The full finalized block at `height`.
     pub fn fetch_block(&self, height: u64) -> Result<FetchedBlock, StateError> {
-        self.db
-            .raw_block_bytes(HashOrHeight::Height(to_height(height)?))
-            .map(|bytes| {
-                FetchedBlock::from_exact_bytes(&bytes).map_err(|e| StateError::Decode {
-                    height,
-                    reason: e.to_string(),
-                })
-            })
-            .transpose()?
-            .ok_or(StateError::MissingBlock(height))
+        let bytes = self
+            .db
+            .raw_block_result(HashOrHeight::Height(to_height(height)?))
+            .map_err(|e| StateError::Decode {
+                height,
+                reason: e.to_string(),
+            })?
+            .ok_or(StateError::MissingBlock(height))?;
+        FetchedBlock::from_exact_bytes(bytes.as_slice()).map_err(|e| StateError::Decode {
+            height,
+            reason: e.to_string(),
+        })
     }
 
     /// The header time of a finalized block, as the miner stamped it.
