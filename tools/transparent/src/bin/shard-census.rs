@@ -1562,7 +1562,7 @@ page shards, {}-byte page entry header; {policy:?}",
                 transparent_filter::LookupKey::from_table_key(s).ok_or("invalid sample table key")
             })
             .collect::<Result<_, _>>()?,
-    );
+    )?;
     let mut shards: Vec<SealedDirectory> = Vec::new();
     let keep = |mut shard: SealedDirectory, shards: &mut Vec<SealedDirectory>| {
         for chain in std::mem::take(&mut shard.watched) {

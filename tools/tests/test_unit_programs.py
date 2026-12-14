@@ -85,8 +85,12 @@ class ProgramTests(unittest.TestCase):
             scratch = []
             def execute(command, **kwargs):
                 directory = Path(kwargs['env']['TMPDIR'])
-                self.assertLess(len(str(directory)), 40)
-                self.assertEqual(directory.parent, Path('/tmp'))
+                parent = Path(tempfile.gettempdir())
+                if sys.platform == 'darwin' and len(os.fsencode(parent)) > 40:
+                    parent = Path('/tmp')
+                self.assertEqual(directory.parent, parent)
+                self.assertEqual(kwargs['env']['TEMP'], str(directory))
+                self.assertEqual(kwargs['env']['TMP'], str(directory))
                 (directory / 'unfinished-upload').write_bytes(b'partial body')
                 scratch.append(directory)
                 if fails:

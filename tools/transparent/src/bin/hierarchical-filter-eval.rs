@@ -687,26 +687,18 @@ mod seed_tests {
             spent_output_index: 0,
             pq: false,
         });
-        let mut events = Vec::new();
-        let mut blocks = Vec::new();
-        for (i, event) in [receive, spend].iter().enumerate() {
-            blocks.extend([i as u8 + 1; 32]);
-            blocks.extend((events.len() as u64).to_le_bytes());
-            blocks.extend(1u64.to_le_bytes());
-            events.extend(1u16.to_le_bytes());
-            events.extend(&script);
-            events.extend(event.to_bytes().unwrap());
+        let mut store = EventStore::open(&journal, &genesis, 0).unwrap();
+        for (i, event) in [receive, spend].into_iter().enumerate() {
+            store
+                .append_block(
+                    i as u64,
+                    BlockHash([i as u8 + 1; 32]),
+                    &[(LookupKey::legacy(script.clone()), event)],
+                )
+                .unwrap();
         }
-        fs::write(journal.join("events.bin"), &events).unwrap();
-        fs::write(journal.join("blocks.bin"), &blocks).unwrap();
-        let mut checkpoint = (events.len() as u64).to_le_bytes().to_vec();
-        checkpoint.extend((blocks.len() as u64).to_le_bytes());
-        fs::write(journal.join("checkpoint.bin"), checkpoint).unwrap();
-        write_json(
-            journal.join("meta.json"),
-            &json!({"version":2,"genesis_hash":genesis,"start_height":0}),
-        )
-        .unwrap();
+        store.commit().unwrap();
+        drop(store);
         let child = ShardMapEntry {
             shard_id: 0,
             geometry: "decoupled-2k-8k".into(),
