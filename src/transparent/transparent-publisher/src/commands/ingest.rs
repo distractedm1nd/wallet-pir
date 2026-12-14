@@ -180,6 +180,21 @@ fn reconcile_state(reader: &StateReader, store: &mut EventStore, tip: u64) -> Re
     }
 }
 
+// Limit each secondary to a few thousand blocks so live compaction has less
+// time to remove tables that the secondary will need to reopen.
+const STATE_WINDOW_BLOCKS: u64 = 4_096;
+
+async fn open_state_reader(
+    directory: &std::path::Path,
+) -> Result<std::sync::Arc<StateReader>, BoxError> {
+    let directory = directory.to_path_buf();
+    let reader = tokio::task::spawn_blocking(move || {
+        StateReader::open(directory, zakura_server_chain::Network::Mainnet)
+    })
+    .await??;
+    Ok(std::sync::Arc::new(reader))
+}
+
 /// The backfill, reading the node's database directly.
 ///
 /// The shape differs from the RPC path in one way that matters: every height's
@@ -187,11 +202,7 @@ fn reconcile_state(reader: &StateReader, store: &mut EventStore, tip: u64) -> Re
 /// to the next. So heights are extracted `--workers` at a time and appended in
 /// order, and the journal is byte-identical to what a serial run would write.
 async fn run_state_backfill(cli: Cli, state_dir: PathBuf) -> Result<(), BoxError> {
-    let opened = state_dir.clone();
-    let reader = tokio::task::spawn_blocking(move || {
-        StateReader::open(&opened, zakura_server_chain::Network::Mainnet)
-    })
-    .await??;
+    let mut reader = open_state_reader(&state_dir).await?;
 
     // Chain identity from the database itself, so this path needs no RPC at
     // all — not even to learn which chain it is reading.
@@ -225,7 +236,6 @@ async fn run_state_backfill(cli: Cli, state_dir: PathBuf) -> Result<(), BoxError
 
     reconcile_state(&reader, &mut store, stop)?;
 
-    let reader = std::sync::Arc::new(reader);
     let display = cli.txid_display;
     let started = Instant::now();
     let first = store.next_height();
@@ -248,8 +258,23 @@ async fn run_state_backfill(cli: Cli, state_dir: PathBuf) -> Result<(), BoxError
     > = std::collections::VecDeque::new();
     let mut to_spawn = first;
     let mut height = first;
+    let mut window_end = first + STATE_WINDOW_BLOCKS;
     while height <= stop {
-        while inflight.len() < workers && to_spawn <= stop {
+        if height == window_end {
+            // The previous window has drained. Checkpoint it before changing views.
+            debug_assert!(inflight.is_empty());
+            store.commit()?;
+            let last = store
+                .block_at(height - 1)
+                .ok_or("missing checkpoint block")?;
+            drop(reader);
+            reader = open_state_reader(&state_dir).await?;
+            if reader.block_hash(height - 1)? != last.block_hash.to_display_hex() {
+                return Err(format!("finalized chain changed before height {height}").into());
+            }
+            window_end += STATE_WINDOW_BLOCKS;
+        }
+        while inflight.len() < workers && to_spawn <= stop && to_spawn < window_end {
             let reader = reader.clone();
             let at = to_spawn;
             inflight.push_back(tokio::task::spawn_blocking(move || {
