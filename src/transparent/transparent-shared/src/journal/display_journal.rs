@@ -282,18 +282,36 @@ pub fn validate_events(
     records: &[TransparentDisplayRecordV2x],
     events: &[(ScriptBytes, TransparentEvent)],
 ) -> Result<(), EventStoreError> {
-    validate_record_events(records.iter().map(|r| &r.record), events)?;
     let contradiction = || EventStoreError::Invariant("display/spend contradiction".into());
     let by_id: std::collections::BTreeMap<_, _> =
         records.iter().map(|r| (r.record.txid.0, r)).collect();
     let mut spent = std::collections::BTreeSet::new();
     for (script, event) in events {
-        let TransparentEvent::Spend(spend) = event else {
-            continue;
-        };
         let record = by_id
-            .get(&spend.spending_txid.0)
+            .get(&event.txid().0)
             .ok_or_else(|| EventStoreError::Invariant("event missing display record".into()))?;
+        if event.metadata() != Some(record.record.metadata) {
+            return Err(EventStoreError::Invariant(
+                "display/event metadata contradiction".into(),
+            ));
+        }
+        let spend = match event {
+            TransparentEvent::Receive(receive) => {
+                let output = legacy_outputs(record)?
+                    .get(receive.output_index as usize)
+                    .ok_or_else(|| EventStoreError::Invariant("display output missing".into()))?;
+                if output.value != receive.value
+                    || output.script != script.as_slice()
+                    || receive.coinbase != record.record.coinbase
+                {
+                    return Err(EventStoreError::Invariant(
+                        "display/receive contradiction".into(),
+                    ));
+                }
+                continue;
+            }
+            TransparentEvent::Spend(spend) => spend,
+        };
         let input = record
             .inputs
             .get(spend.input_index as usize)
@@ -333,7 +351,7 @@ pub fn implied_events(
         let transaction_index = u16::try_from(index).map_err(|_| bound("transaction index"))?;
         let record = &source.record;
         let metadata = Some(record.metadata);
-        for (output_index, output) in record.outputs.iter().enumerate() {
+        for (output_index, output) in legacy_outputs(source)?.iter().enumerate() {
             let script = ScriptBytes::new(output.script.clone());
             if script.is_filter_element() {
                 events.push((
@@ -370,37 +388,17 @@ pub fn implied_events(
     }
     Ok(events)
 }
-fn validate_record_events<'a>(
-    records: impl Iterator<Item = &'a transparent_shard::txid_v1::TransparentDisplayRecord>,
-    events: &[(ScriptBytes, TransparentEvent)],
-) -> Result<(), EventStoreError> {
-    let by_id: std::collections::BTreeMap<_, _> = records.map(|r| (r.txid.0, r)).collect();
-    for (script, event) in events {
-        let record = by_id
-            .get(&event.txid().0)
-            .ok_or_else(|| EventStoreError::Invariant("event missing display record".into()))?;
-        if event.metadata() != Some(record.metadata) {
-            return Err(EventStoreError::Invariant(
-                "display/event metadata contradiction".into(),
-            ));
-        }
-        if let TransparentEvent::Receive(receive) = event {
-            let output = record
-                .outputs
-                .get(receive.output_index as usize)
-                .ok_or_else(|| EventStoreError::Invariant("display output missing".into()))?;
-            if output.value != receive.value
-                || output.script != script.as_slice()
-                || receive.coinbase != record.coinbase
-            {
-                return Err(EventStoreError::Invariant(
-                    "display/receive contradiction".into(),
-                ));
-            }
-        }
-    }
-    Ok(())
+// Schema v12 indexes only legacy outputs. A legacy script can contain
+// the same bytes as a PQ output, so use the explicit boundary.
+fn legacy_outputs(
+    record: &TransparentDisplayRecordV2x,
+) -> Result<&[transparent_shard::txid::DisplayOutput], EventStoreError> {
+    let legacy = record
+        .legacy_count()
+        .map_err(|e| EventStoreError::Invariant(e.to_string()))?;
+    Ok(&record.record.outputs[..legacy])
 }
+
 fn bounded_read(path: &Path, max_bytes: usize) -> Result<Vec<u8>, EventStoreError> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
@@ -427,6 +425,8 @@ mod tests {
     use transparent_shard::txid_v2x::DisplayInput;
     fn source(output_script: Vec<u8>) -> TransparentDisplayRecordV2x {
         TransparentDisplayRecordV2x {
+            nsm_burn: 0,
+            pq_output_formats: Vec::new(),
             record: TransparentDisplayRecord {
                 txid: Txid([1; 32]),
                 coinbase: false,

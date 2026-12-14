@@ -57,10 +57,8 @@ fn pq_display_input_payload(output: &PqOutput) -> Vec<u8> {
     payload
 }
 
-/// 33-byte PQ output payload (`scheme || commitment`) used in display records so
-/// `Address::from_script` classifies PQ slots as `AddressKind::Other` and the
-/// v1 display codec's canonical minimum size matches the 42-byte `PqTxOut` wire
-/// encoding (`8 + 1 + 33`).
+/// The display record stores each PQ output's format in pq_output_formats.
+/// The output slot holds the remaining scheme and commitment bytes.
 fn pq_display_output_payload(output: &PqOutput) -> Vec<u8> {
     let mut payload = Vec::with_capacity(33);
     payload.push(output.scheme);
@@ -173,6 +171,7 @@ pub fn index(
                 value: o.value,
                 script: o.script.clone(),
             }));
+            let mut pq_output_formats = Vec::with_capacity(transaction.pq_outputs.len());
             for (pq_offset, o) in transaction.pq_outputs.iter().enumerate() {
                 let expected_index = u32::try_from(legacy_output_count + pq_offset)
                     .map_err(|_| ExtractError::Metadata("output index exceeds u32".into()))?;
@@ -182,12 +181,15 @@ pub fn index(
                         o.outpoint_index, expected_index
                     )));
                 }
+                pq_output_formats.push(o.format);
                 outputs.push(DisplayOutput {
                     value: o.value,
                     script: pq_display_output_payload(o),
                 });
             }
             let record = TransparentDisplayRecordV2x {
+                nsm_burn: transaction.nsm_burn,
+                pq_output_formats,
                 record: TransparentDisplayRecord {
                     txid,
                     coinbase,
@@ -196,11 +198,7 @@ pub fn index(
                 },
                 inputs,
             };
-            record
-                .encode()
-                .map_err(|e| ExtractError::Metadata(e.to_string()))?;
-            // A source no entry can be derived from stops the ingest here,
-            // not at publication.
+            // display_record validates the source without encoding a second copy.
             record
                 .display_record()
                 .map_err(|e| ExtractError::Metadata(e.to_string()))?;
@@ -842,6 +840,58 @@ mod tests {
             extract_events(&block_of(&transactions), &mut previous, 1),
             Err(ExtractError::MissingPreviousOutput(_))
         ));
+    }
+
+    #[test]
+    fn nsm_burn_preserves_mixed_funding_even_when_it_absorbs_the_shielded_contribution() {
+        let parent = chain::v7_coinbase(1, &[(50_000, &p2pkh(1))], &[]);
+        let mut previous = MapPreviousOutputs::default();
+        previous.scripts.insert((parent.txid(), 0), p2pkh(1));
+        previous.values.insert((parent.txid(), 0), 50_000);
+        for burn in [200, 300, 500] {
+            let tx = chain::V7Tx {
+                inputs: vec![chain::spend(&parent, 0)],
+                outputs: vec![(50_000 + 300 - 1_000 - burn, p2pkh(2))],
+                ironwood: Some(300),
+                fee: 1_000,
+                nsm_burn: burn,
+                ..Default::default()
+            }
+            .build();
+            let block = extract_block(&block_of(&[tx]), &mut previous, 200).unwrap();
+            let source = &block.display[0];
+            let decoded =
+                TransparentDisplayRecordV2x::decode(source.record.txid, &source.encode().unwrap())
+                    .unwrap();
+            assert_eq!(decoded.nsm_burn, burn as u64);
+            let entry = decoded.display_record().unwrap().entry;
+            assert_eq!(entry.fee, 1_000);
+            assert!(entry.shielded_and_transparent_funding);
+            assert!(!entry.is_complete());
+        }
+    }
+
+    #[test]
+    fn identical_payloads_keep_their_legacy_and_pq_output_kinds() {
+        let commitment = [0x42; 32];
+        let mut script = vec![1];
+        script.extend_from_slice(&commitment);
+        let cb = chain::v7_coinbase(1, &[(20_000, &script)], &[(30_000, commitment)]);
+        let block = extract_block(&block_of(&[cb]), &mut MapPreviousOutputs::default(), 1).unwrap();
+        let source = &block.display[0];
+        let decoded =
+            TransparentDisplayRecordV2x::decode(source.record.txid, &source.encode().unwrap())
+                .unwrap();
+        assert_eq!(decoded.legacy_count().unwrap(), 1);
+        assert_eq!(decoded.pq_output_formats, [0]);
+        assert_eq!(
+            decoded.record.outputs[0].script,
+            decoded.record.outputs[1].script
+        );
+        assert_eq!(
+            super::super::display_journal::implied_events(1, &[decoded]).unwrap(),
+            block.events
+        );
     }
 
     #[test]
