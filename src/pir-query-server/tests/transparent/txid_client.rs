@@ -59,7 +59,7 @@ fn env() -> &'static Env {
             .enable_all()
             .build()
             .unwrap();
-        let world = rt.block_on(World::start());
+        let world = rt.block_on(World::start_cold());
         Env { rt, world }
     })
 }
@@ -1276,7 +1276,7 @@ fn refresh_map_observes_a_new_publication() {
     let _serial = serial();
     let env = env();
     // A deployment of its own: this test publishes, the shared one never does.
-    let world = env.rt.block_on(World::start());
+    let world = env.rt.block_on(World::start_cold());
     let mut http = Http::new(&world.url);
     let mut client = env.client();
     let hex32 = |digest: [u8; 32]| hex::encode(digest);

@@ -695,7 +695,7 @@ async fn a_blocked_display_activation_write_keeps_serialization() {
 /// runtime can be evicted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn relinked_revisions_rebuild_after_their_first_directories_are_removed() {
-    let world = World::start().await;
+    let world = World::start_cold().await;
     let root = world.root.path();
     let Seal {
         a1,

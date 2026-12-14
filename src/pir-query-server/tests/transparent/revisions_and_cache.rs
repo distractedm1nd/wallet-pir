@@ -223,6 +223,15 @@ async fn get(state: &ServiceState, path: &str) -> (StatusCode, Vec<u8>) {
     (status, body.to_vec())
 }
 
+// These tests measure cache behavior. A cold request includes runtime
+// construction on the low-priority pool, just like display prewarming.
+fn cold_config() -> ServiceConfig {
+    ServiceConfig {
+        query_deadline: std::time::Duration::from_secs(120),
+        ..ServiceConfig::default()
+    }
+}
+
 fn state_with(dir: &Path, config: ServiceConfig) -> ServiceState {
     let set = ShardSet::open(dir, DEFAULT_RETAIN_REVISIONS).expect("load");
     ServiceState::build(set, config).expect("state")
@@ -409,7 +418,7 @@ fn a_revision_ahead_of_the_map_is_refused() {
 async fn each_revision_is_answered_under_its_own_identity() {
     let dir = tempfile::tempdir().unwrap();
     let (old, new) = two_revisions(dir.path());
-    let state = state_with(dir.path(), ServiceConfig::default());
+    let state = state_with(dir.path(), cold_config());
 
     let mut setups = Vec::new();
     for revision in [&old, &new] {
@@ -512,7 +521,7 @@ async fn the_served_map_matches_its_advertised_digest() {
 async fn concurrent_cold_requests_build_once() {
     let dir = tempfile::tempdir().unwrap();
     let (_, new) = two_revisions(dir.path());
-    let state = state_with(dir.path(), ServiceConfig::default());
+    let state = state_with(dir.path(), cold_config());
 
     let path = format!("/v2/shards/0/revisions/{new}/setup/directory/0");
     let mut tasks = Vec::new();
@@ -552,7 +561,7 @@ async fn a_second_runtime_evicts_the_first_rather_than_exceeding_the_budget() {
         dir.path(),
         ServiceConfig {
             cache_bytes: budget,
-            ..ServiceConfig::default()
+            ..cold_config()
         },
     );
 
