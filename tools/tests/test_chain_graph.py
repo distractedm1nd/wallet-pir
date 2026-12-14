@@ -124,7 +124,12 @@ class ConsumerTests(unittest.TestCase):
                 patch.object(graph.subprocess, 'run') as run, \
                 self.assertRaisesRegex(SystemExit, 'repository package pir-runtime'):
             graph.main([])
-        run.assert_not_called()
+        self.assertEqual(run.call_count, len(graph.consumers()))
+        for call in run.call_args_list:
+            command = call.args[0]
+            self.assertEqual(command[:2], ['cargo', 'metadata'])
+            self.assertIn('--locked', command)
+            self.assertIn('--offline', command)
 
 
 if __name__ == '__main__':

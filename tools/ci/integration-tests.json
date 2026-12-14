@@ -90,6 +90,7 @@
       "encrypted_lifecycle",
       "enhance_wallet_native",
       "event_codec_bounds",
+      "pq_http_recovery",
       "http",
       "note_recovery",
       "publication_binding_http",

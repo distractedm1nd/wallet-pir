@@ -4,7 +4,7 @@
 Two independent providers each run one `pir-query-server` process serving
 history and transaction detail from generated JSON configuration.
 
-Retains source/binary identities, original released-client provenance, process
+Retains source/binary identities, workspace client provenance, process
 logs and raw observations under a new ignored run directory. This is local
 functional evidence, not production-state, unchanged-app or performance proof.
 """
@@ -22,7 +22,6 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[3]
-FROZEN = ROOT / "src/pir-query-server/tests/transparent/frozen-client"
 TEST = "unified_http_sync_campaign"
 CASES = {
     "transparent": (TEST, "unified_publisher_drives_independent_full_history_and_display_consumers", True),
@@ -150,14 +149,12 @@ def main():
                                    "--bin", "pir-query-server"], log))
             tests = build(["test", "-p", "pir-e2e-tests", "--features", test_features,
                             "--test", TEST, *(["--test", "transparent_provider_installation"] if unified else []), "--no-run"], log)
-            client = (build(["build", "--manifest-path", str(FROZEN / "Cargo.toml")], log)["frozen-provider-client"]
+            client = (build(["build", "-p", "pir-e2e-tests", "--features", test_features, "--bin", "campaign-client"], log)["campaign-client"]
                       if args.products in ("all", "transparent") else None)
         binaries.update(tests)
         if client is not None:
-            binaries["frozen-provider-client"] = client
-            with (output / "verify-sources.log").open("w") as verification_log:
-                subprocess.run([sys.executable, str(FROZEN / "verify-sources.py"), "--output", str(output / "frozen-client-provenance")],
-                               cwd=ROOT, check=True, stdout=verification_log, stderr=subprocess.STDOUT)
+            binaries["campaign-client"] = client
+            manifest["workspace_lock_sha256"] = digest(ROOT / "Cargo.lock")
         manifest["binaries"] = {name: {"path": str(path), "sha256": digest(path)} for name, path in binaries.items()}
         (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
         env = dict(os.environ, WALLET_PIR_PUBLISHER_BIN=str(binaries["pir-publisher"]),
@@ -165,7 +162,7 @@ def main():
                    WALLET_PIR_SOURCE_SHA=source,
                    WALLET_PIR_CAMPAIGN_OUT=str(output), WALLET_PIR_QUALIFICATION_OUTPUT=str(output))
         if client is not None:
-            env["WALLET_PIR_FROZEN_CLIENT"] = str(client)
+            env["WALLET_PIR_CAMPAIGN_CLIENT"] = str(client)
         selected = CASES.values() if args.products == "all" else [CASES[args.products]]
         for target, case, ignored in selected:
             code = run_case(tests[target], case, ignored, output, env, args.timeout)

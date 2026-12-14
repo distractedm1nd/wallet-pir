@@ -89,7 +89,8 @@ def execute(programs, jobs, *, budget=False, test_threads=1, heavy_slots=None):
             from test_budget import execute as timed_execute
             # Keep Unix socket paths below macOS's 104-byte address limit even
             # when the caller's TMPDIR is a long per-user or runner path.
-            with tempfile.TemporaryDirectory(prefix='wp-', dir='/tmp') as scratch:
+            parent = '/tmp' if sys.platform == 'darwin' and len(os.fsencode(tempfile.gettempdir())) > 40 else None
+            with tempfile.TemporaryDirectory(prefix='wp-', dir=parent) as scratch:
                 env.update(TMPDIR=scratch, TMP=scratch, TEMP=scratch)
                 count = timed_execute([binary, *program['args']], cwd=directory, env=env,
                                       report=env.get('WALLET_PIR_CASE_LOG'),
