@@ -167,7 +167,7 @@ mod rpc {
             prevouts: &Prevouts,
         ) -> Result<([u8; 32], Vec<EnhanceAction>), NodeError> {
             let raw = self.raw_block(height.to_string()).await?;
-            let block = Block::zcash_deserialize(&mut raw.as_slice())
+            let block = Block::from_exact_bytes(&raw)
                 .map_err(|error| NodeError::Block(error.to_string()))?;
             let actions = self.block_actions(&block, prevouts).await?;
             Ok((block.hash().0, actions))
@@ -177,7 +177,7 @@ mod rpc {
         ///
         /// Spent outputs are resolved only for non-coinbase transactions with
         /// Ironwood actions and transparent inputs: from this block, then the
-        /// cross-block cache, then one batched `getrawtransaction` per 256 missing
+        /// cross-block cache, then batches of up to 256 missing
         /// transactions. A block without such a transaction issues no extra RPC.
         async fn block_actions(
             &self,
@@ -216,15 +216,23 @@ mod rpc {
                         }
                     }
                 }
-                for chunk in missing.chunks(PREVOUT_BATCH) {
-                    let fetched = self.transactions(chunk).await?;
+                let mut pending = missing.as_slice();
+                let mut width = PREVOUT_BATCH;
+                while !pending.is_empty() {
+                    let batch = &pending[..pending.len().min(width)];
+                    let fetched = self.prevout_batch(batch).await?;
+                    width = fetched.len();
+                    pending = &pending[width..];
                     prevouts.counts.batches.fetch_add(1, Ordering::Relaxed);
                     prevouts
                         .counts
                         .fetched_transactions
                         .fetch_add(fetched.len() as u64, Ordering::Relaxed);
                     let mut cache = prevouts.cache.lock().expect("prevout cache");
-                    for tx in &fetched {
+                    for (txid, tx) in batch.iter().zip(&fetched) {
+                        let tx = tx
+                            .as_ref()
+                            .ok_or_else(|| NodeError::MissingTransaction(txid.to_string()))?;
                         for outpoint in wanted.iter().filter(|o| o.hash == tx.hash()) {
                             values.insert(*outpoint, output_value(outpoint, tx.outputs())?);
                         }
@@ -264,44 +272,6 @@ mod rpc {
             }
             Ok(hashes)
         }
-
-        /// Transactions by id in one JSON-RPC 2.0 batch, each identity verified.
-        ///
-        /// A transaction the node does not have (-5) is an error, never an
-        /// absent input value.
-        async fn transactions(&self, txids: &[TxHash]) -> Result<Vec<Transaction>, NodeError> {
-            let entries = self
-                .batch::<String>(
-                    "getrawtransaction",
-                    txids
-                        .iter()
-                        .map(|txid| json!([txid.to_string(), 0]))
-                        .collect(),
-                )
-                .await?;
-            txids
-                .iter()
-                .zip(entries)
-                .map(|(txid, entry)| {
-                    let raw_hex = entry.map_err(|(code, message)| match code {
-                        -5 => NodeError::MissingTransaction(txid.to_string()),
-                        _ => NodeError::Rpc(code, message),
-                    })?;
-                    let raw = hex::decode(raw_hex)?;
-                    let tx =
-                        Transaction::zcash_deserialize(&mut raw.as_slice()).map_err(|error| {
-                            NodeError::Transaction(txid.to_string(), error.to_string())
-                        })?;
-                    if tx.hash() != *txid {
-                        return Err(NodeError::Transaction(
-                            txid.to_string(),
-                            "returned transaction identity differs".into(),
-                        ));
-                    }
-                    Ok(tx)
-                })
-                .collect()
-        }
     }
 }
 
@@ -314,7 +284,7 @@ pub fn raw_transaction_actions(
     raw: &[u8],
     spent: &HashMap<([u8; 32], u32), u64>,
 ) -> Result<Vec<EnhanceAction>, NodeError> {
-    let transaction = Transaction::zcash_deserialize(&mut &raw[..])
+    let transaction = Transaction::from_exact_bytes(raw)
         .map_err(|error| NodeError::Transaction(String::new(), error.to_string()))?;
     let mut utxos = HashMap::new();
     for (&(txid, index), &value) in spent {

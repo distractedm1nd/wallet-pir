@@ -55,7 +55,7 @@
 
 use super::{
     BoxError, ExtractError, FetchedBlock, Output as ChainOutput, PqOutput as ChainPqOutput,
-    PreviousOutputs, TransparentBlock, chain_output, chain_pq_output,
+    PreviousOutputs, TransparentBlock, chain_output, chain_pq_output, output_at,
 };
 use crate::Network;
 use crate::chain::{Hash, OutPoint, ResolvedOutput, Transaction};
@@ -261,13 +261,19 @@ struct StatePreviousOutputs<'a> {
 /// parents, scoped to one independently extracted block. Oversized parents bypass
 /// the cache; they are still resolved.
 struct BlockOutputCache {
-    entries: HashMap<Hash, (Vec<ResolvedOutput>, usize)>,
+    entries: HashMap<Hash, ParentOutputs>,
     order: VecDeque<Hash>,
     outputs: usize,
     bytes: usize,
     max_outputs: usize,
     max_bytes: usize,
     max_entries: usize,
+}
+
+struct ParentOutputs {
+    legacy: Vec<crate::chain::Output>,
+    pq: Vec<crate::chain::PqOutput>,
+    bytes: usize,
 }
 
 impl BlockOutputCache {
@@ -286,33 +292,31 @@ impl BlockOutputCache {
     fn get(&self, outpoint: &OutPoint) -> Option<Option<ResolvedOutput>> {
         self.entries
             .get(&outpoint.hash)
-            .map(|(outputs, _)| outputs.get(outpoint.index as usize).cloned())
+            .map(|parent| output_at(&parent.legacy, &parent.pq, outpoint.index))
     }
 
-    fn insert(&mut self, hash: Hash, outputs: Vec<ResolvedOutput>) {
-        if outputs.is_empty()
-            || outputs.len() > self.max_outputs
-            || self.entries.contains_key(&hash)
+    fn insert(&mut self, tx: Transaction) {
+        let hash = tx.hash();
+        let count = tx.outputs().len() + tx.pq_outputs().len();
+        if count == 0
+            || count > self.max_outputs
             || self.max_entries == 0
+            || self.entries.contains_key(&hash)
         {
             return;
         }
-        // Charge inline outputs, script payloads, and conservative per-entry
-        // bookkeeping. There is no exception for a single oversized parent.
-        let Some(bytes) = outputs.iter().try_fold(128usize, |sum, output| {
-            let extra = match output {
-                ResolvedOutput::Legacy(o) => o.lock_script.as_raw_bytes().len(),
-                ResolvedOutput::Pq(_) => 0,
-            };
-            sum.checked_add(std::mem::size_of::<ResolvedOutput>())?
-                .checked_add(extra)
-        }) else {
-            return;
-        };
+        // Charge both original vectors and their scripts before evicting any parents.
+        let (legacy, pq) = tx.into_outputs();
+        let inline = 128
+            + legacy.capacity() * std::mem::size_of::<crate::chain::Output>()
+            + pq.capacity() * std::mem::size_of::<crate::chain::PqOutput>();
+        let bytes = legacy.iter().fold(inline, |total, output| {
+            total + output.lock_script.as_raw_bytes().len()
+        });
         if bytes > self.max_bytes {
             return;
         }
-        while self.outputs > self.max_outputs - outputs.len()
+        while self.outputs > self.max_outputs - count
             || self.bytes > self.max_bytes - bytes
             || self.entries.len() >= self.max_entries
         {
@@ -320,38 +324,19 @@ impl BlockOutputCache {
                 .order
                 .pop_front()
                 .expect("charged entry has eviction order");
-            let (evicted, cost) = self
+            let evicted = self
                 .entries
                 .remove(&oldest)
                 .expect("ordered cache entry exists");
-            self.outputs -= evicted.len();
-            self.bytes -= cost;
+            self.outputs -= evicted.legacy.len() + evicted.pq.len();
+            self.bytes -= evicted.bytes;
         }
-        self.outputs += outputs.len();
+        self.outputs += count;
         self.bytes += bytes;
-        self.entries.insert(hash, (outputs, bytes));
+        self.entries
+            .insert(hash, ParentOutputs { legacy, pq, bytes });
         self.order.push_back(hash);
     }
-}
-
-fn all_outputs(transaction: &Transaction) -> Vec<ResolvedOutput> {
-    let mut outputs =
-        Vec::with_capacity(transaction.outputs().len() + transaction.pq_outputs().len());
-    outputs.extend(
-        transaction
-            .outputs()
-            .iter()
-            .cloned()
-            .map(ResolvedOutput::Legacy),
-    );
-    outputs.extend(
-        transaction
-            .pq_outputs()
-            .iter()
-            .cloned()
-            .map(ResolvedOutput::Pq),
-    );
-    outputs
 }
 
 impl StatePreviousOutputs<'_> {
@@ -368,18 +353,17 @@ impl StatePreviousOutputs<'_> {
         else {
             return Ok(None);
         };
-        let mut bytes = raw.as_slice();
-        let transaction = Transaction::zcash_deserialize(&mut bytes)?;
-        if !bytes.is_empty() {
-            return Err("trailing bytes after previous transaction".into());
-        }
+        let transaction = Transaction::from_exact_bytes(&raw)?;
         if transaction.hash() != outpoint.hash {
             return Err("previous transaction identity mismatch".into());
         }
-        let outputs = all_outputs(&transaction);
-        let output = outputs.get(outpoint.index as usize).cloned();
-        let total = outputs.len();
-        self.cache.insert(outpoint.hash, outputs);
+        let total = transaction.outputs().len() + transaction.pq_outputs().len();
+        let output = output_at(
+            transaction.outputs(),
+            transaction.pq_outputs(),
+            outpoint.index,
+        );
+        self.cache.insert(transaction);
         if output.is_none() {
             tracing::warn!(
                 outpoint = %format!("{}:{}", outpoint.hash, outpoint.index),
@@ -403,10 +387,10 @@ impl PreviousOutputs for StatePreviousOutputs<'_> {
         };
         match self.resolve(&outpoint)? {
             Some(ResolvedOutput::Legacy(output)) => Ok(Some(chain_output(&output))),
-            Some(ResolvedOutput::Pq(_)) => Err(format!(
-                "legacy input references PQ output {}:{}",
+            Some(ResolvedOutput::Pq(_)) => Err(ExtractError::Metadata(format!(
+                "legacy input spends PQ output {}:{}",
                 outpoint.hash, index
-            )
+            ))
             .into()),
             None => Ok(None),
         }
@@ -423,10 +407,10 @@ impl PreviousOutputs for StatePreviousOutputs<'_> {
         };
         match self.resolve(&outpoint)? {
             Some(ResolvedOutput::Pq(output)) => Ok(Some(chain_pq_output(&output))),
-            Some(ResolvedOutput::Legacy(_)) => Err(format!(
-                "PQ input references legacy output {}:{}",
+            Some(ResolvedOutput::Legacy(_)) => Err(ExtractError::Metadata(format!(
+                "PQ input spends legacy output {}:{}",
                 outpoint.hash, index
-            )
+            ))
             .into()),
             None => Ok(None),
         }
@@ -476,7 +460,7 @@ mod tests {
     fn full_parent_outputs_preserve_values_scripts_and_missing_index() {
         let tx = transaction(1, 3);
         let mut cache = BlockOutputCache::new(10, 4096, 10);
-        cache.insert(tx.hash(), all_outputs(&tx));
+        cache.insert(transaction(1, 3));
         for n in 0..3 {
             assert_eq!(
                 cache.get(&point(&tx, n)),
@@ -488,7 +472,7 @@ mod tests {
         assert_eq!(cache.get(&point(&tx, 3)), Some(None));
         let missing = transaction(2, 1);
         assert_eq!(cache.get(&point(&missing, 0)), None);
-        cache.insert(tx.hash(), all_outputs(&tx));
+        cache.insert(transaction(1, 3));
         assert_eq!(cache.outputs, 3);
         assert_eq!(cache.order.len(), 1);
     }
@@ -497,14 +481,14 @@ mod tests {
     fn dense_parents_and_script_bytes_obey_strict_admission_bounds() {
         let tx = transaction(1, 3);
         let mut cache = BlockOutputCache::new(2, 4096, 10);
-        cache.insert(tx.hash(), all_outputs(&tx));
+        cache.insert(transaction(1, 3));
         assert!(cache.entries.is_empty());
-        let cost = 128 + std::mem::size_of::<ResolvedOutput>() + 3;
+        let cost = 128 + std::mem::size_of::<crate::chain::Output>() + 3;
         let small = transaction(2, 1);
         let mut cache = BlockOutputCache::new(10, cost, 10);
-        cache.insert(small.hash(), all_outputs(&small));
+        cache.insert(transaction(2, 1));
         assert_eq!(cache.bytes, cost);
-        cache.insert(tx.hash(), all_outputs(&tx));
+        cache.insert(transaction(1, 3));
         assert_eq!(
             cache.get(&point(&small, 0)),
             Some(Some(ResolvedOutput::Legacy(small.outputs()[0].clone())))
@@ -516,15 +500,19 @@ mod tests {
     fn eviction_respects_output_byte_and_entry_limits_independently() {
         for (outputs, bytes, entries) in [
             (2, 4096, 10),
-            (10, 128 + std::mem::size_of::<ResolvedOutput>() + 3, 10),
+            (
+                10,
+                128 + std::mem::size_of::<crate::chain::Output>() + 3,
+                10,
+            ),
             (10, 4096, 1),
         ] {
             let mut cache = BlockOutputCache::new(outputs, bytes, entries);
             let first = transaction(1, 1);
-            cache.insert(first.hash(), all_outputs(&first));
+            cache.insert(transaction(1, 1));
             for tag in 2..20 {
                 let tx = transaction(tag, 1);
-                cache.insert(tx.hash(), all_outputs(&tx));
+                cache.insert(transaction(tag, 1));
                 assert!(
                     cache.outputs <= outputs
                         && cache.bytes <= bytes
