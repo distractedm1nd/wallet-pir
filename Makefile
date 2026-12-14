@@ -70,6 +70,7 @@ check-ops-deploy:
 check-ops-contracts:
 	tools/scripts/check-shell-scripts.sh
 	python3 -B tools/transparent/tests/test_activity_candidate.py
+	python3 -B tools/transparent/tests/test_activity_query_fixture.py
 	python3 -B tools/transparent/tests/test_alert_activation.py
 	python3 -B tools/transparent/tests/test_binary_upgrade.py
 	python3 -B tools/transparent/tests/test_history_provider_role.py

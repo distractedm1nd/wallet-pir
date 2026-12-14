@@ -19,7 +19,7 @@ on:
       data_dir:
         description: The event journal to inventory
         required: false
-        default: /srv/zakura/transparent-event-data-v2
+        default: /srv/transparent-activity/full-v4/journal
         type: string
       anchor_height:
         description: >-
@@ -53,7 +53,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  DATA_DIR: /srv/zakura/transparent-event-data-v2
+  DATA_DIR: /srv/transparent-activity/full-v4/journal
 
 jobs:
   inventory:

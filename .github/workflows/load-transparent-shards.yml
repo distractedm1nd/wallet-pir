@@ -35,9 +35,8 @@ on:
         default: "{}"
         type: string
       sample_path:
-        description: Workload sample, relative to the checkout
-        required: false
-        default: tools/transparent/fixtures/regression/load-sample-v2codec.json
+        description: v13 workload sample relative to the checkout
+        required: true
         type: string
       steps:
         description: Concurrency steps, comma separated

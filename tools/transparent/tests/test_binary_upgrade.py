@@ -1,4 +1,4 @@
-"""Binary upgrades of the v12 history and 4k8 display workers through the deploy wrapper.
+"""Binary upgrades of the v13 history and 4k8 display workers through the deploy wrapper.
 
 New transactions run under the unified publisher; a retired standalone
 controller keeps only status and rollback of a recorded transaction. Only hosts
@@ -20,8 +20,8 @@ from wallet_pir_ops import contract  # noqa: E402
 from wallet_pir_ops.deploy import cli, descriptors  # noqa: E402
 from tools.transparent.lib import binary_upgrade  # noqa: E402
 
-OLD, NEW = b'pir-query-server v12', b'pir-query-server next'
-CTRL_OLD, CTRL_NEW = b'controller v12', b'controller next'
+OLD, NEW = b'pir-query-server v13', b'pir-query-server next'
+CTRL_OLD, CTRL_NEW = b'controller v13', b'controller next'
 SERVER = '/usr/local/bin/pir-query-server'
 CONTROLLER_BIN = '/usr/local/bin/transparent-publication-controller'
 
@@ -31,13 +31,13 @@ def history_config(unit):
     return '/etc/transparent-pir/%s.json' % unit.removesuffix('.service')
 
 
-WORKERS = {'transparent-v12-archive.service': '10.142.0.9:8093', 'transparent-v12-recent.service': '10.142.0.9:8193'}
-IDS = {'transparent-v12-archive.service': 'transparent-v12-archive-01', 'transparent-v12-recent.service': 'transparent-v12-recent-01'}
-CONTROLLER = 'transparent-v12-publish-controller.service'
-LOAD_UNIT, LOAD_ROOT = 'transparent-v2-5qps-continuous.service', '/srv/transparent-activity/canonical-load/v12'
-CONFIG_PATH = '/opt/transparent-publisher/v12/controller.json'
-CONFIG = {'data_dir': '/srv/transparent-activity/full-v3/journal', 'follow_journal': False,
-          'publication_root': '/srv/transparent-activity/full-v12/publications', 'source_sha': 'fb90519b'}
+WORKERS = {'transparent-v13-archive.service': '10.142.0.9:8093', 'transparent-v13-recent.service': '10.142.0.9:8193'}
+IDS = {'transparent-v13-archive.service': 'transparent-v13-archive-01', 'transparent-v13-recent.service': 'transparent-v13-recent-01'}
+CONTROLLER = 'transparent-v13-publish-controller.service'
+LOAD_UNIT, LOAD_ROOT = 'transparent-v2-5qps-continuous.service', '/srv/transparent-activity/canonical-load/v13'
+CONFIG_PATH = '/opt/transparent-publisher/v13/controller.json'
+CONFIG = {'data_dir': '/srv/transparent-activity/full-v4/journal', 'follow_journal': False,
+          'publication_root': '/srv/transparent-activity/full-v13/publications', 'source_sha': 'fb90519b'}
 GIT = '1' * 40
 MAP, NEXT_MAP = 'ab' * 32, 'ac' * 32
 
@@ -49,11 +49,11 @@ def assignment(map_sha256):
                     'genesis_hash': '00' * 32, 'shards': 3, 'start_height': 419200,
                     'covered_through': 3100000 + (map_sha256 == NEXT_MAP), 'recent_from_shard': 2},
             'generated_by': {'tool': 'shard-assign', 'source_sha': 'fb90519b', 'generated_at': '2026-10-16T00:00:00Z'},
-            'workers': [{'id': IDS['transparent-v12-archive.service'], 'role': 'archive-owner', 'replica_group': None,
-                         'upstream': WORKERS['transparent-v12-archive.service'], 'cache_bytes': 64, 'shards': [0, 1],
+            'workers': [{'id': IDS['transparent-v13-archive.service'], 'role': 'archive-owner', 'replica_group': None,
+                         'upstream': WORKERS['transparent-v13-archive.service'], 'cache_bytes': 64, 'shards': [0, 1],
                          'estimated_resident_bytes': 10},
-                        {'id': IDS['transparent-v12-recent.service'], 'role': 'recent-replica', 'replica_group': 'recent-a',
-                         'upstream': WORKERS['transparent-v12-recent.service'], 'cache_bytes': 64, 'shards': [2],
+                        {'id': IDS['transparent-v13-recent.service'], 'role': 'recent-replica', 'replica_group': 'recent-a',
+                         'upstream': WORKERS['transparent-v13-recent.service'], 'cache_bytes': 64, 'shards': [2],
                          'estimated_resident_bytes': 5}],
             'unassigned': []}
 
@@ -63,7 +63,7 @@ def canonical(value):
 
 
 def ready(unit, map_sha256):
-    """A real v12 `/v1/ready` body for the worker under the assignment of `map_sha256`."""
+    """A real v13 `/v1/ready` body for the worker under the assignment of `map_sha256`."""
     plan = assignment(map_sha256)
     entry = next(w for w in plan['workers'] if w['id'] == IDS[unit])
     return {'ready': True, 'map_sha256': map_sha256, 'assignment_sha256': canonical(plan),
@@ -129,11 +129,11 @@ class HistoryUpgrade(Harness):
         self.map = [MAP]  # the controller's current map; advances during the rollout
         self.controller_status = {'phase': 'serving'}
         for unit, listen in WORKERS.items():
-            self.fake.install('v12', unit, '[Service]\nExecStart=%s --config %s\nMemoryMax=8G\n'
+            self.fake.install('v13', unit, '[Service]\nExecStart=%s --config %s\nMemoryMax=8G\n'
                               % (SERVER, history_config(unit)), files={SERVER: OLD})
             for path in ('/v1/health', '/v1/ready'):
-                self.fake.endpoints[('v12', 'http://%s%s' % (listen, path))] = unit
-            self.fake.health_shapes[('v12', unit)] = lambda ready_, exe, unit=unit: {
+                self.fake.endpoints[('v13', 'http://%s%s' % (listen, path))] = unit
+            self.fake.health_shapes[('v13', unit)] = lambda ready_, exe, unit=unit: {
                 **ready(unit, self.map[0]), 'ready': ready_, **(self.shift.get(unit, {}) if exe == sha256(NEW) else {})}
         files = {CONFIG_PATH: json.dumps(CONFIG), CONTROLLER_BIN: CTRL_OLD}
         self.fake.install('coordinator', CONTROLLER, '[Service]\nExecStart=%s --config %s\nMemoryMax=4G\n'
@@ -149,9 +149,9 @@ class HistoryUpgrade(Harness):
         self.inventory = root / 'inventory.json'
         self.inventory.write_text(json.dumps({
             'lock': {'type': 'remote', 'host': 'coordinator'}, 'ssh': {'mode': 'config'},
-            'hosts': {'v12': {}, 'coordinator': {}},
+            'hosts': {'v13': {}, 'coordinator': {}},
             'services': {'transparent-history': {'roles': {
-                'worker': [{'host': 'v12', 'unit': u, 'vars': {'listen': l}} for u, l in WORKERS.items()],
+                'worker': [{'host': 'v13', 'unit': u, 'vars': {'listen': l}} for u, l in WORKERS.items()],
                 'controller': [{'host': 'coordinator', 'unit': CONTROLLER, 'vars': {'listen': '10.142.0.3:8096'},
                                 'responsibilities': ['journal-writer']}]}}}}))
         self.request = root / 'request.json'
@@ -165,14 +165,14 @@ class HistoryUpgrade(Harness):
             'publication': {'source_sha': 'fb90519b'},
             'controller': {'host': 'coordinator', 'unit_sha256': binary_upgrade.unit_digest(state),
                            'files': {CONFIG_PATH: self.fake.sha256('coordinator', CONFIG_PATH)}},
-            'workers': {'worker@v12:' + u: {'ready_identity': {'worker_id': IDS[u], 'role': ready(u, MAP)['role']},
+            'workers': {'worker@v13:' + u: {'ready_identity': {'worker_id': IDS[u], 'role': ready(u, MAP)['role']},
                                             'limits': {'MemoryMax': '8G'}, 'args': ['--config', history_config(u)]}
                         for u in WORKERS},
             'load': {'host': 'coordinator', 'pins_sha256': self.fake.sha256('coordinator', LOAD_ROOT + '/pins.json'), 'resume_after_upgrade': True},
         }
 
     def running(self):
-        return {u: self.fake.probe_unit('v12', u)['exe_sha256'] for u in WORKERS}
+        return {u: self.fake.probe_unit('v13', u)['exe_sha256'] for u in WORKERS}
 
     def pins(self):
         return json.loads(self.fake.read('coordinator', LOAD_ROOT + '/pins.json'))
@@ -426,11 +426,11 @@ class UnifiedOwner:
         self.write_request()
 
     def write_inventory(self, change=lambda document: None):
-        history = [{'host': 'v12', 'unit': u, 'vars': {'listen': l}} for u, l in WORKERS.items()]
+        history = [{'host': 'v13', 'unit': u, 'vars': {'listen': l}} for u, l in WORKERS.items()]
         display = [{'host': 'gpu', 'unit': DISPLAY_WORKER, 'vars': {'listen': '10.142.0.20:8094'}}]
         document = {
             'lock': {'type': 'remote', 'host': 'coordinator'}, 'ssh': {'mode': 'config'},
-            'hosts': {'v12': {}, 'gpu': {}, 'coordinator': {}},
+            'hosts': {'v13': {}, 'gpu': {}, 'coordinator': {}},
             'services': {'transparent-history': {'roles': {'worker': history}},
                          'transparent-display': {'roles': {'worker': display}},
                          'publisher': {'roles': {'server': [{'host': 'coordinator',
@@ -491,41 +491,41 @@ class ProviderHistoryUpgrade(UnifiedOwner, Harness):
     """Autonomous HTTPS providers under the unified publisher: archive full holdings, recent self-assigned."""
     standalone_request = HistoryUpgrade.base_request
     running = HistoryUpgrade.running
-    FULL = {'transparent-v12-archive.service': True, 'transparent-v12-recent.service': False}
+    FULL = {'transparent-v13-archive.service': True, 'transparent-v13-recent.service': False}
 
     def select_recent(self, unready=False):
-        key = 'worker@v12:transparent-v12-recent.service'
-        state = self.fake.probe_unit('v12', 'transparent-v12-recent.service')
+        key = 'worker@v13:transparent-v13-recent.service'
+        state = self.fake.probe_unit('v13', 'transparent-v13-recent.service')
         self.write_request(lambda r: r.update(selected_workers=[key], **({
             'unready_predecessors': {key: {'binary_sha256': state['exe_sha256'],
                                           'invocation_id': state['invocation_id']}}} if unready else {})))
 
     def test_recent_only_upgrade_and_rollback_leave_archive_invocation_untouched(self):
         self.select_recent()
-        archive = self.fake.probe_unit('v12', 'transparent-v12-archive.service')
+        archive = self.fake.probe_unit('v13', 'transparent-v13-archive.service')
         self.assertEqual(self.run_cli('baseline')[0], 0)
         code, lines = self.run_cli('deploy', '--binary', str(self.binary), '--skip-exact-check')
         self.assertEqual(code, 0, lines)
-        self.assertEqual(self.running()['transparent-v12-recent.service'], sha256(NEW))
-        self.assertEqual(self.running()['transparent-v12-archive.service'], sha256(OLD))
+        self.assertEqual(self.running()['transparent-v13-recent.service'], sha256(NEW))
+        self.assertEqual(self.running()['transparent-v13-archive.service'], sha256(OLD))
         self.assertEqual(self.run_cli('rollback')[0], 0)
-        self.assertEqual(self.fake.probe_unit('v12', 'transparent-v12-archive.service'), archive)
+        self.assertEqual(self.fake.probe_unit('v13', 'transparent-v13-archive.service'), archive)
         self.publisher_untouched()
 
     def test_recent_only_upgrade_keeps_serving_archive_background_warmup_out_of_the_release_gate(self):
         self.select_recent()
-        archive = self.fake.probe_unit('v12', 'transparent-v12-archive.service')
-        self.fake.health_shapes[('v12', 'transparent-v12-archive.service')] = lambda ready_, exe: {
-            **self.provider_ready('transparent-v12-archive.service', self.map[0]), 'warm_runtimes': 1}
+        archive = self.fake.probe_unit('v13', 'transparent-v13-archive.service')
+        self.fake.health_shapes[('v13', 'transparent-v13-archive.service')] = lambda ready_, exe: {
+            **self.provider_ready('transparent-v13-archive.service', self.map[0]), 'warm_runtimes': 1}
         self.assertEqual(self.run_cli('baseline')[0], 0)
         code, lines = self.run_cli('deploy', '--binary', str(self.binary), '--skip-exact-check')
         self.assertEqual(code, 0, lines)
-        self.assertEqual(self.fake.probe_unit('v12', 'transparent-v12-archive.service'), archive)
+        self.assertEqual(self.fake.probe_unit('v13', 'transparent-v13-archive.service'), archive)
 
     def test_recent_only_upgrade_still_refuses_failed_archive_preparation(self):
         self.select_recent()
-        self.fake.health_shapes[('v12', 'transparent-v12-archive.service')] = lambda ready_, exe: {
-            **self.provider_ready('transparent-v12-archive.service', self.map[0]), 'prewarm_failed': 1}
+        self.fake.health_shapes[('v13', 'transparent-v13-archive.service')] = lambda ready_, exe: {
+            **self.provider_ready('transparent-v13-archive.service', self.map[0]), 'prewarm_failed': 1}
         code, lines = self.run_cli('plan')
         self.assertEqual(code, 1, lines)
         self.assertTrue(any('prewarm_failed' in line for line in lines), lines)
@@ -539,12 +539,12 @@ class ProviderHistoryUpgrade(UnifiedOwner, Harness):
         self.assertEqual(self.run_cli('baseline')[0], 0)
         code, lines = self.run_cli('deploy', '--binary', str(self.binary), '--skip-exact-check')
         self.assertEqual(code, 0, lines)
-        self.assertEqual(self.running()['transparent-v12-archive.service'], sha256(OLD))
+        self.assertEqual(self.running()['transparent-v13-archive.service'], sha256(OLD))
 
     def test_unready_permission_refuses_a_restarted_or_differently_failed_predecessor(self):
         self.select_recent(unready=True)
         self.assertEqual(self.run_cli('baseline')[0], 0)
-        self.fake.systemctl('v12', 'restart', 'transparent-v12-recent.service')
+        self.fake.systemctl('v13', 'restart', 'transparent-v13-recent.service')
         old_http = self.fake.http_get
         self.fake.http_get = lambda host, url, timeout=5: (
             (503, json.dumps({'error': 'another failure'}))
@@ -557,14 +557,14 @@ class ProviderHistoryUpgrade(UnifiedOwner, Harness):
 
     def test_pinned_restarted_provider_can_recover_before_its_listener_opens(self):
         self.select_recent(unready=True)
-        self.place('v12', provider_shard_dir('transparent-v12-recent.service') + '/active.invalid.json', ['ab' * 32])
+        self.place('v13', provider_shard_dir('transparent-v13-recent.service') + '/active.invalid.json', ['ab' * 32])
         old_http = self.fake.http_get
         self.fake.http_get = lambda host, url, timeout=5: (
             (0, 'connection refused') if url == 'http://10.142.0.9:8193/v2/shards/init' else old_http(host, url, timeout))
         self.assertEqual(self.run_cli('baseline')[0], 0)
         code, lines = self.run_cli('deploy', '--binary', str(self.binary), '--skip-exact-check')
         self.assertEqual(code, 0, lines)
-        self.assertEqual(self.running()['transparent-v12-archive.service'], sha256(OLD))
+        self.assertEqual(self.running()['transparent-v13-archive.service'], sha256(OLD))
 
     def test_a_closed_listener_without_saved_revocations_is_not_a_recovery_predecessor(self):
         self.select_recent(unready=True)
@@ -572,13 +572,13 @@ class ProviderHistoryUpgrade(UnifiedOwner, Harness):
         self.fake.http_get = lambda host, url, timeout=5: (
             (0, 'connection refused') if url == 'http://10.142.0.9:8193/v2/shards/init' else old_http(host, url, timeout))
         for revoked in [None, [], ['not-a-digest']]:
-            self.place('v12', provider_shard_dir('transparent-v12-recent.service') + '/active.invalid.json', revoked)
+            self.place('v13', provider_shard_dir('transparent-v13-recent.service') + '/active.invalid.json', revoked)
             code, lines = self.run_cli('plan')
             self.assertEqual(code, 1, lines)
             self.assertTrue(any('not refusing reorganized history' in line for line in lines), lines)
 
     def test_worker_selection_refuses_unknown_duplicate_and_empty_targets(self):
-        for selected in [[], ['unknown'], ['worker@v12:transparent-v12-recent.service'] * 2]:
+        for selected in [[], ['unknown'], ['worker@v13:transparent-v13-recent.service'] * 2]:
             self.write_request(lambda r: r.update(selected_workers=selected))
             code, lines = self.run_cli('plan')
             self.assertEqual(code, 1, lines)
@@ -586,7 +586,7 @@ class ProviderHistoryUpgrade(UnifiedOwner, Harness):
 
     def test_reviewed_publisher_storage_directory_can_be_pinned_without_changing_it(self):
         config = json.loads(self.fake.read('coordinator', binary_upgrade.PUBLISHER_CONFIG))
-        root = '/srv/transparent-activity/full-v12/publications.prepared-storage'
+        root = '/srv/transparent-activity/full-v13/publications.prepared-storage'
         config['transparent_history']['settings']['publication_root'] = root
         self.place('coordinator', binary_upgrade.PUBLISHER_CONFIG, config)
         self.write_request()
@@ -608,12 +608,12 @@ class ProviderHistoryUpgrade(UnifiedOwner, Harness):
 
     def failed_archive_rollback(self):
         self.run_cli('baseline')
-        unit = 'transparent-v12-archive.service'
+        unit = 'transparent-v13-archive.service'
         def fail_once(host, operation, detail):
             if operation == 'systemctl' and detail == ('restart', unit):
-                self.fake.unhealthy.update({('v12', sha256(OLD)), ('v12', sha256(NEW))})
-        recent = 'transparent-v12-recent.service'
-        self.fake.health_shapes[('v12', recent)] = lambda ready_, exe: {
+                self.fake.unhealthy.update({('v13', sha256(OLD)), ('v13', sha256(NEW))})
+        recent = 'transparent-v13-recent.service'
+        self.fake.health_shapes[('v13', recent)] = lambda ready_, exe: {
             **self.provider_ready(recent, self.map[0]), 'ready': True if exe == sha256(OLD) else ready_}
         self.fake.observer = fail_once
         code, lines = self.run_cli('deploy', '--binary', str(self.binary), '--skip-exact-check')
@@ -622,9 +622,9 @@ class ProviderHistoryUpgrade(UnifiedOwner, Harness):
         journal = Journal.load(self.state, 'transparent-history')
         self.assertEqual(journal.status, 'rollback-failed', lines)
         self.fake.observer = None
-        self.fake.unhealthy.remove(('v12', sha256(NEW)))
+        self.fake.unhealthy.remove(('v13', sha256(NEW)))
         self.write_request(lambda r: r.update(repair={'transaction': journal.id, 'predecessors': {
-            'worker@v12:' + unit: sha256(OLD)}}))
+            'worker@v13:' + unit: sha256(OLD)}}))
         return journal
 
     def test_failed_rollback_can_be_replaced_without_claiming_it_was_ready(self):
@@ -639,7 +639,7 @@ class ProviderHistoryUpgrade(UnifiedOwner, Harness):
 
     def test_repair_refuses_a_restarted_predecessor(self):
         self.failed_archive_rollback()
-        self.fake.systemctl('v12', 'restart', 'transparent-v12-archive.service')
+        self.fake.systemctl('v13', 'restart', 'transparent-v13-archive.service')
         before = len(self.fake.log)
         code, lines = self.run_cli('deploy', '--binary', str(self.binary), '--skip-exact-check')
         self.assertEqual(code, 1, lines)
@@ -658,24 +658,24 @@ class ProviderHistoryUpgrade(UnifiedOwner, Harness):
 
     def test_repair_still_requires_the_replacement_to_be_ready(self):
         self.failed_archive_rollback()
-        self.fake.unhealthy.add(('v12', sha256(NEW)))
+        self.fake.unhealthy.add(('v13', sha256(NEW)))
         code, lines = self.run_cli('deploy', '--binary', str(self.binary), '--skip-exact-check')
         self.assertEqual(code, 1, lines)
-        self.assertEqual(self.running()['transparent-v12-archive.service'], sha256(OLD))
+        self.assertEqual(self.running()['transparent-v13-archive.service'], sha256(OLD))
 
     def lagging_archive(self, stays_old=False):
         self.map[0] = NEXT_MAP
-        unit = 'transparent-v12-archive.service'
+        unit = 'transparent-v13-archive.service'
         def health(ready_, exe):
             digest = MAP if exe == sha256(OLD) or stays_old else NEXT_MAP
             self.install_active(unit, digest)
             return {**self.provider_ready(unit, digest), 'ready': ready_}
-        self.fake.health_shapes[('v12', unit)] = health
-        self.install_active('transparent-v12-recent.service', NEXT_MAP)
+        self.fake.health_shapes[('v13', unit)] = health
+        self.install_active('transparent-v13-recent.service', NEXT_MAP)
 
     def pin_previous_archive(self, digest=MAP):
         self.write_request(lambda r: r.update(previous_maps={
-            'worker@v12:transparent-v12-archive.service': digest}))
+            'worker@v13:transparent-v13-archive.service': digest}))
 
     def test_reviewed_older_provider_can_upgrade_but_replacement_must_be_current(self):
         self.lagging_archive()
@@ -699,14 +699,14 @@ class ProviderHistoryUpgrade(UnifiedOwner, Harness):
 
     def test_replacement_can_catch_up_within_the_existing_readiness_deadline(self):
         self.lagging_archive()
-        unit = 'transparent-v12-archive.service'
+        unit = 'transparent-v13-archive.service'
         attempts = [0]
         def health(ready_, exe):
             attempts[0] += exe == sha256(NEW)
             digest = NEXT_MAP if attempts[0] >= 6 else MAP
             self.install_active(unit, digest)
             return {**self.provider_ready(unit, digest), 'ready': ready_}
-        self.fake.health_shapes[('v12', unit)] = health
+        self.fake.health_shapes[('v13', unit)] = health
         self.run_cli('baseline')
         self.pin_previous_archive()
         code, lines = self.run_cli('deploy', '--binary', str(self.binary), '--skip-exact-check')
@@ -728,9 +728,9 @@ class ProviderHistoryUpgrade(UnifiedOwner, Harness):
         self.adopt(CONTROLLER, 'http://%s/v1/status' % HISTORY_LISTEN)
         for unit, full in self.FULL.items():
             root = provider_shard_dir(unit)
-            self.place('v12', history_config(unit), self.provider_document(full, root))
+            self.place('v13', history_config(unit), self.provider_document(full, root))
             self.install_active(unit, MAP)
-            self.fake.health_shapes[('v12', unit)] = lambda ready_, exe, unit=unit: {
+            self.fake.health_shapes[('v13', unit)] = lambda ready_, exe, unit=unit: {
                 **self.provider_ready(unit, self.map[0]), 'ready': ready_,
                 **(self.shift.get(unit, {}) if exe == sha256(NEW) else {})}
         self.discovery = (200, json.dumps({'service': 'pir-publisher', 'version': '1.0.0'}))
@@ -757,8 +757,8 @@ class ProviderHistoryUpgrade(UnifiedOwner, Harness):
         active = {'directory': directory, 'assignment': None, 'map_sha256': map_sha256, 'runtimes': directory}
         if not self.FULL[unit]:
             active['assignment'] = directory + '/assignment.json'
-            self.place('v12', active['assignment'], provider_assignment(map_sha256))
-        self.place('v12', root + '/active.json', active)
+            self.place('v13', active['assignment'], provider_assignment(map_sha256))
+        self.place('v13', root + '/active.json', active)
 
     def provider_ready(self, unit, map_sha256):
         counts = {'ready': True, 'map_sha256': map_sha256, 'warm_runtimes': 4, 'target_runtimes': 4, 'prewarm_failed': 0}
@@ -774,10 +774,10 @@ class ProviderHistoryUpgrade(UnifiedOwner, Harness):
         request = UnifiedOwner.base_request(self, component)
         request['load'] = None
         for unit in WORKERS:
-            pinned = request['workers']['worker@v12:' + unit]
+            pinned = request['workers']['worker@v13:' + unit]
             pinned['ready_identity'] = binary_upgrade.PROVIDER_IDENTITY[self.FULL[unit]]
-            pinned['config_sha256'] = self.fake.sha256('v12', history_config(unit))
-            pinned['unit_sha256'] = binary_upgrade.unit_digest(self.fake.probe_unit('v12', unit))
+            pinned['config_sha256'] = self.fake.sha256('v13', history_config(unit))
+            pinned['unit_sha256'] = binary_upgrade.unit_digest(self.fake.probe_unit('v13', unit))
         return request
 
     def test_full_and_recent_provider_upgrade_and_rollback_keep_publisher(self):
@@ -794,7 +794,7 @@ class ProviderHistoryUpgrade(UnifiedOwner, Harness):
 
     def test_provider_mismatches_refuse_before_any_change(self):
         self.run_cli('baseline')
-        recent, archive = 'worker@v12:transparent-v12-recent.service', 'worker@v12:transparent-v12-archive.service'
+        recent, archive = 'worker@v13:transparent-v13-recent.service', 'worker@v13:transparent-v13-archive.service'
 
         def swap_identities(r):
             r['workers'][recent]['ready_identity'], r['workers'][archive]['ready_identity'] = (
@@ -814,7 +814,7 @@ class ProviderHistoryUpgrade(UnifiedOwner, Harness):
 
     def test_provider_configuration_without_enabled_history_refuses(self):
         self.run_cli('baseline')
-        recent = 'transparent-v12-recent.service'
+        recent = 'transparent-v13-recent.service'
         root = provider_shard_dir(recent)
         disabled = self.provider_document(False, root)
         disabled['transparent_history']['enabled'] = False
@@ -822,11 +822,11 @@ class ProviderHistoryUpgrade(UnifiedOwner, Harness):
                  'top-level settings': disabled['transparent_history']['settings']}
         for name, document in cases.items():
             with self.subTest(name):
-                self.place('v12', history_config(recent), document)
+                self.place('v13', history_config(recent), document)
                 self.write_request()  # pins the changed bytes, so only the shape refuses
                 self.refuses(message='transparent_history')
                 self.assertEqual(set(self.running().values()), {sha256(OLD)})
-        self.place('v12', history_config(recent), self.provider_document(False, root))
+        self.place('v13', history_config(recent), self.provider_document(False, root))
         self.write_request()
 
     def test_publisher_without_discovery_refuses_before_any_change(self):
@@ -841,10 +841,10 @@ class ProviderHistoryUpgrade(UnifiedOwner, Harness):
 
     def test_provider_ownership_or_readiness_mismatch_refuses(self):
         self.run_cli('baseline')
-        recent = 'transparent-v12-recent.service'
+        recent = 'transparent-v13-recent.service'
         cases = {
             'active map': (lambda: self.install_active(recent, NEXT_MAP), 'active record names map'),
-            'foreign assignment': (lambda: self.place('v12', '%s/stage-%s/assignment.json' % (
+            'foreign assignment': (lambda: self.place('v13', '%s/stage-%s/assignment.json' % (
                 provider_shard_dir(recent), MAP[:8]), provider_assignment(NEXT_MAP)),
                 'assignment names another map'),
             'not warm': (lambda: self.shift.update({recent: {'warm_runtimes': 3}}), None),
@@ -853,7 +853,7 @@ class ProviderHistoryUpgrade(UnifiedOwner, Harness):
             with self.subTest(name):
                 break_()
                 if name == 'not warm':
-                    self.fake.health_shapes[('v12', recent)] = lambda ready_, exe: {
+                    self.fake.health_shapes[('v13', recent)] = lambda ready_, exe: {
                         **self.provider_ready(recent, self.map[0]), 'ready': ready_, 'warm_runtimes': 3}
                     message = 'warm_runtimes 3 of target 4'
                 self.refuses(message=message)
@@ -865,8 +865,8 @@ class ProviderHistoryUpgrade(UnifiedOwner, Harness):
         polls = [0]
         def warming(host, url, timeout=5):
             status, body = original(host, url, timeout)
-            if host == 'v12' and ':8093/' in url and url.endswith('/v1/ready'):
-                current = self.fake.probe_unit(host, 'transparent-v12-archive.service')['exe_sha256']
+            if host == 'v13' and ':8093/' in url and url.endswith('/v1/ready'):
+                current = self.fake.probe_unit(host, 'transparent-v13-archive.service')['exe_sha256']
                 if current == sha256(NEW) and polls[0] < 3:
                     polls[0] += 1
                     document = json.loads(body)
@@ -884,8 +884,8 @@ class ProviderHistoryUpgrade(UnifiedOwner, Harness):
         http_get = self.fake.http_get
         polls = [0]
         def cold_restore(host, url, timeout=5):
-            current = self.fake.probe_unit('v12', 'transparent-v12-archive.service')['exe_sha256']
-            if host == 'v12' and ':8093/' in url and url.endswith('/v1/ready') and current == sha256(NEW) and polls[0] < 110:
+            current = self.fake.probe_unit('v13', 'transparent-v13-archive.service')['exe_sha256']
+            if host == 'v13' and ':8093/' in url and url.endswith('/v1/ready') and current == sha256(NEW) and polls[0] < 110:
                 polls[0] += 1
                 return 503, json.dumps({'ready': False, 'reason': 'prewarming'})
             return http_get(host, url, timeout)
@@ -923,13 +923,13 @@ class ProviderHistoryUpgrade(UnifiedOwner, Harness):
 
     def test_unready_or_malformed_responses_refuse(self):
         self.run_cli('baseline')
-        archive = 'transparent-v12-archive.service'
+        archive = 'transparent-v13-archive.service'
         for name, change in {'prewarm': {'prewarm_failed': 1}, 'cold': {'warm_runtimes': 1}}.items():
             with self.subTest(name):
-                self.fake.health_shapes[('v12', archive)] = (
+                self.fake.health_shapes[('v13', archive)] = (
                     lambda r, exe, change=change: {**self.provider_ready(archive, self.map[0]), **change})
                 self.assertEqual(self.run_cli('preflight', '--binary', str(self.binary))[0], 1)
-        self.fake.health_shapes[('v12', archive)] = lambda r, exe: self.provider_ready(archive, self.map[0])
+        self.fake.health_shapes[('v13', archive)] = lambda r, exe: self.provider_ready(archive, self.map[0])
         for status in ({'phase': 'serving'}, {'phase': 'preparing', 'map_sha256': MAP}, {'map_sha256': 'not-a-digest'}):
             with self.subTest(status):
                 self.fake.health_shapes[('coordinator', PUBLISHER)] = lambda r, exe, status=status: status
@@ -938,16 +938,16 @@ class ProviderHistoryUpgrade(UnifiedOwner, Harness):
 
     def test_incomplete_ready_body_refuses_before_mutation(self):
         self.run_cli('baseline')
-        archive = 'transparent-v12-archive.service'
+        archive = 'transparent-v13-archive.service'
         for change in [{'ready': False}, {'warm_runtimes': None, 'target_runtimes': None}, {'prewarm_failed': None}]:
             with self.subTest(change=change):
-                self.fake.health_shapes[('v12', archive)] = lambda r, exe, change=change: {**self.provider_ready(archive, MAP), **change}
+                self.fake.health_shapes[('v13', archive)] = lambda r, exe, change=change: {**self.provider_ready(archive, MAP), **change}
                 self.assertEqual(self.run_cli('preflight', '--binary', str(self.binary))[0], 1)
         self.assertEqual(set(self.running().values()), {sha256(OLD)})
 
     def test_a_worker_on_retired_flags_needs_its_configured_unit_first(self):
-        unit = 'transparent-v12-archive.service'
-        self.fake.edit('v12', '/etc/systemd/system/' + unit,
+        unit = 'transparent-v13-archive.service'
+        self.fake.edit('v13', '/etc/systemd/system/' + unit,
                        '[Service]\nExecStart=/usr/local/bin/transparent-query-server --listen %s --cache-bytes 64\n'
                        'MemoryMax=8G\n' % WORKERS[unit])
         self.write_request()
@@ -957,19 +957,19 @@ class ProviderHistoryUpgrade(UnifiedOwner, Harness):
 
     def test_staged_release_bytes_are_immutable(self):
         release = '/opt/transparent-publisher/releases/%s/pir-query-server' % sha256(NEW)
-        self.fake.put('v12', release, b'other bytes')
+        self.fake.put('v13', release, b'other bytes')
         self.run_cli('baseline')
         code, lines = self.run_cli('deploy', '--binary', str(self.binary), '--skip-exact-check')
         self.assertEqual(code, 1)
         self.assertTrue(any('immutable release' in line for line in lines), lines)
-        self.assertEqual(self.fake.read('v12', release), 'other bytes')
+        self.assertEqual(self.fake.read('v13', release), 'other bytes')
         self.assertEqual(set(self.running().values()), {sha256(OLD)})
 
 
     def test_wrong_source_budget_component_or_service_refuses_before_any_change(self):
         cases = {
             'source': lambda r: r['publication'].update(source_sha='ff27d649'),
-            'budget': lambda r: r['workers']['worker@v12:transparent-v12-archive.service']['limits'].update(MemoryMax='9G'),
+            'budget': lambda r: r['workers']['worker@v13:transparent-v13-archive.service']['limits'].update(MemoryMax='9G'),
             'component': lambda r: r.update(component='router'),
             'load pins': lambda r: r.update(load={'host': 'coordinator', 'pins_sha256': '0' * 64,
                                                   'resume_after_upgrade': True}),
@@ -1021,7 +1021,7 @@ class ProviderHistoryUpgrade(UnifiedOwner, Harness):
                 {'host': 'coordinator', 'unit': CONTROLLER, 'vars': {'listen': HISTORY_LISTEN}}]))
             self.refuses()
         with self.subTest('owner on another host'):
-            self.write_inventory(lambda d: d['services']['publisher']['roles']['server'][0].update(host='v12'))
+            self.write_inventory(lambda d: d['services']['publisher']['roles']['server'][0].update(host='v13'))
             self.refuses()
         self.write_inventory()
         with self.subTest('registry without the publisher'):

@@ -120,7 +120,7 @@ def main(argv=None, now=time.time, run=subprocess.run):
     apm.add_argument('--apm-config', type=Path, required=True)
     apm.add_argument('--hosts-config', type=Path, default=Path('/etc/pir-quality/hosts.json'))
     apm.add_argument('--service', default='transparent', help='history service to move')
-    apm.add_argument('--roster', type=Path, default=Path('/opt/transparent-publisher/v12/roster.json'))
+    apm.add_argument('--roster', type=Path, default=Path('/opt/transparent-publisher/v13/roster.json'))
     apm.add_argument('--load-status', type=Path,
                      help='continuous load status to point synthetic_status at; omitted leaves it')
     apm.add_argument('--max-status-age', type=int, default=120)
