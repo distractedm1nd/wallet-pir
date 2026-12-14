@@ -32,11 +32,6 @@ production lock.
       --archive FILE is required except for status. Bootstrap immutable reviewed
       sources over SSH under the coordinator lock; this never activates services.
 
-  schema-publication-{plan,preflight,start,status} --source-sha REV
-      --release-result-sha256 HASH [--expect-plan-sha256 HASH]
-      Prepare the approved full v11 publication on the pinned coordinator.
-      Requires completed ingestion; preserves canonical service and all partial output.
-
   txid-display-{plan,preflight,status,ingest-status} --request F --request-sha256 H
   txid-display-deploy --request F --request-sha256 H --expect-plan-sha256 H
       --phase stage|workers|route|controller

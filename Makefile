@@ -83,7 +83,6 @@ check-ops-fleet:
 	python3 tools/txid/tests/test_txid_display_router.py
 	python3 tools/transparent/tests/test_public_router.py
 	python3 -B tools/transparent/tests/test_activity_bootstrap_fleet.py
-	python3 -B tools/transparent/tests/test_activity_journal_snapshot.py
 	python3 -B tools/transparent/tests/test_activity_lock_qualification.py
 
 check-ops-publication:
@@ -92,7 +91,6 @@ check-ops-publication:
 	python3 tools/transparent/tests/test_activity_schema_baseline.py
 	python3 -B tools/transparent/tests/test_activity_input_preparation.py
 	python3 -B tools/transparent/tests/test_activity_input_stage.py
-	python3 -B tools/transparent/tests/test_activity_publication_job.py
 	python3 -B tools/transparent/tests/test_activity_recovery_proof.py
 	python3 -B tools/transparent/tests/test_activity_schema_host.py
 	python3 -B tools/transparent/tests/test_activity_schema_product.py

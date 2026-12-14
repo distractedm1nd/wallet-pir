@@ -50,10 +50,6 @@ path = "src/bin/shard-census.rs"
 required-features = ["publisher-tools"]
 
 [[bin]]
-name = "journal-convert-v1"
-path = "src/bin/journal-convert-v1.rs"
-
-[[bin]]
 name = "sample-redigest"
 path = "src/bin/sample-redigest.rs"
 

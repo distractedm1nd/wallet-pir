@@ -2,7 +2,7 @@
 
 The immutable v11 publication, its initial assignment, journal, recovery samples
 and rollback evidence keep the frozen 12ce identity
-(`activity_publication_job.RELEASE_SHA`). This module is the separate executable
+(`activity_release.RELEASE_SHA`). This module is the separate executable
 and qualification identity of candidate `c3c66b9b`: five roles from exact-head
 comprehensive CI plus 13 supplemental fat-LTO tools, prepared inertly under
 their own coordinator namespace. Old 12ce gate reports never qualify it; root
@@ -29,7 +29,7 @@ def module(name, path):
     return result
 
 
-P = module('candidate_historical_publication', HERE/'activity_publication_job.py')
+P = module('candidate_historical_publication', HERE/'activity_release.py')
 
 SOURCE_SHA = 'c3c66b9b51a5e2f4a6ac9261a941a397d119e920'
 HISTORICAL_SHA = P.RELEASE_SHA

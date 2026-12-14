@@ -83,13 +83,6 @@ def register(commands):
             command.add_argument('--phase', required=True)
             command.add_argument('--transaction', required=True)
             command.add_argument('--journal', required=True)
-    for name in ('plan', 'preflight', 'start', 'status', 'run'):
-        command = commands.add_parser('schema-publication-'+name,
-            help='fixed full v11 preparation job' if name != 'run' else argparse.SUPPRESS)
-        command.add_argument('--source-sha', required=True)
-        command.add_argument('--release-result-sha256', required=True)
-        if name == 'start':
-            command.add_argument('--expect-plan-sha256', required=True)
     for name in ('plan', 'preflight', 'stage', 'status','reconcile'):
         command = commands.add_parser('schema-source-'+name)
         command.add_argument('--source-sha', required=True)
@@ -288,19 +281,6 @@ def dispatch(args, executor=None, out=print, **options):
         else:
             result = asyncio.run(product.phase(args.transaction, args.phase, args.journal))
         out(json.dumps(result, sort_keys=True))
-        return 0
-    if args.command.startswith('schema-publication-'):
-        module = import_module('tools.transparent.lib.activity_publication_job')
-        job = module.PublicationJob(descriptors.load_inventory(args.inventory), args.source_sha,
-                                    args.release_result_sha256, out)
-        action = args.command.removeprefix('schema-publication-')
-        if action == 'start':
-            job.start(args.expect_plan_sha256)
-        elif action == 'preflight':
-            job.preflight()
-            out('full publication preflight passed')
-        else:
-            getattr(job, action)()
         return 0
     if args.command.startswith('schema-source-'):
         module = import_module('tools.transparent.lib.activity_source_stage')

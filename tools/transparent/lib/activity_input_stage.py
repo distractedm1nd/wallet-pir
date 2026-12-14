@@ -33,7 +33,7 @@ def module(name, path):
     spec.loader.exec_module(result)
     return result
 
-P = module('input_publication', HERE/'activity_publication_job.py')
+P = module('input_publication', HERE/'activity_release.py')
 S = module('input_source', HERE/'activity_source_stage_host.py')
 C = module('input_candidate', HERE/'activity_candidate.py')
 ROOT = Path('/srv/transparent-pir/v11/publications')
