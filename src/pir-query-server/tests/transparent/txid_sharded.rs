@@ -1,6 +1,6 @@
 //! The tiered, bucketed txid display publication over real HTTP: an
 //! archive-owner and a recent-replica worker behind an edge that routes
-//! `/v2/txid/archive/` to the owner, as the deployment's static route does,
+//! `/transparent/v1/txid/archive/` to the owner, as the deployment's static route does,
 //! and the wallet client (`transparent-txid-client`).
 #![cfg(feature = "transparent-detail")]
 use zakura_pir_client::transparent::txid_client as transparent_txid_client;
@@ -38,6 +38,11 @@ use transparent_txid_client::{
 #[path = "support/display_world.rs"]
 mod display_world;
 use display_world::*;
+
+// Each fixture starts independent workers with their own runtime build pools.
+// Limit competing fixtures so cold builds finish within the request deadline.
+// Each test still drives its workers concurrently.
+static FIXTURES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 const ABSENT: Txid = Txid([0xee; 32]);
 
@@ -140,6 +145,7 @@ async fn detail_validation_without_traffic(start_before_activation: bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lookups_follow_the_fixed_transcript_in_both_tiers() {
+    let _fixture = FIXTURES.acquire().await.unwrap();
     let world = World::start().await;
     let mut wallet = world.wallet();
     for (records, height, tier) in [
@@ -299,6 +305,7 @@ impl Seal {
 /// each tier with the same one-query transcript.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_combined_worker_serves_both_tiers() {
+    let _fixture = FIXTURES.acquire().await.unwrap();
     let root = tempfile::tempdir().unwrap();
     let a0_records = records(10, &[]);
     let r0_records = records(20, &[]);
@@ -347,6 +354,7 @@ async fn a_combined_worker_serves_both_tiers() {
 /// which also holds the archive's newest entries.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_overlapping_recent_shard_is_served_beside_its_archive() {
+    let _fixture = FIXTURES.acquire().await.unwrap();
     let root = tempfile::tempdir().unwrap();
     let a0_records = records(10, &[]);
     let mut r0_records = records(20, &[]);
@@ -410,6 +418,7 @@ fn stale_retries(log: &[Sent]) -> usize {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_seal_is_staged_then_published_without_rebuilding_archives() {
+    let _fixture = FIXTURES.acquire().await.unwrap();
     let world = World::start().await;
     // A stale wallet holds the first map, manifests and recent setup.
     let mut stale = world.wallet();
@@ -556,6 +565,7 @@ async fn served_map(worker: &Worker) -> String {
 /// staging hand the seal over.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failed_display_activation_write_installs_nothing() {
+    let _fixture = FIXTURES.acquire().await.unwrap();
     let world = World::start().await;
     let (owner, record) = recorded_owner(&world);
     owner.publish(&world.p0.0, &world.p0.1).await;
@@ -623,6 +633,7 @@ async fn a_failed_display_activation_write_installs_nothing() {
 /// serialization while the write is still in flight.
 #[tokio::test(flavor = "current_thread")]
 async fn a_blocked_display_activation_write_keeps_serialization() {
+    let _fixture = FIXTURES.acquire().await.unwrap();
     let world = World::start().await;
     let (owner, record) = recorded_owner(&world);
     owner.publish(&world.p0.0, &world.p0.1).await;
@@ -695,6 +706,7 @@ async fn a_blocked_display_activation_write_keeps_serialization() {
 /// runtime can be evicted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn relinked_revisions_rebuild_after_their_first_directories_are_removed() {
+    let _fixture = FIXTURES.acquire().await.unwrap();
     let world = World::start_cold().await;
     let root = world.root.path();
     let Seal {
@@ -765,6 +777,7 @@ async fn relinked_revisions_rebuild_after_their_first_directories_are_removed() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_reorg_invalidates_only_the_recent_shard() {
+    let _fixture = FIXTURES.acquire().await.unwrap();
     let world = World::start().await;
     let expected = world.p0.1.clone();
     let before = world.recent.command(DisplayCommand::Status).await.unwrap();
@@ -837,6 +850,7 @@ fn assert_uploads(log: &[Sent], bytes: u64) {
 /// new map and keep nothing of the old lineage.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn wallets_follow_a_fresh_lineage_without_downtime() {
+    let _fixture = FIXTURES.acquire().await.unwrap();
     let world = World::start().await;
     let (a0, r0) = (&world.a0.digest, &world.r0.digest);
     // Transactions mined below the old start.
@@ -995,6 +1009,7 @@ async fn wallets_follow_a_fresh_lineage_without_downtime() {
 /// bucket's table label, the leakage the design accepts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_transcript_depends_on_the_bucket_label_alone() {
+    let _fixture = FIXTURES.acquire().await.unwrap();
     let root = tempfile::tempdir().unwrap();
     let archived = records(50, &[]);
     let mut a = spec(0, 100, 199, true, "");
@@ -1088,6 +1103,7 @@ fn header<'a>(headers: &'a reqwest::header::HeaderMap, name: &str) -> &'a str {
 /// still holding the old recent map gets its chunk from the retired snapshot.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_split_map_is_served_beside_the_unchanged_full_map() {
+    let _fixture = FIXTURES.acquire().await.unwrap();
     use transparent_shard::display::split::{index_file, RECENT_MAP_FILE};
     use transparent_shard::display::{DisplayIndexChunk, DisplayRecentMap};
     let world = World::start().await;
@@ -1161,6 +1177,7 @@ async fn the_split_map_is_served_beside_the_unchanged_full_map() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn misaddressed_requests_are_refused() {
+    let _fixture = FIXTURES.acquire().await.unwrap();
     let root = tempfile::tempdir().unwrap();
     let mut a = spec(0, 1, 10, true, "");
     a.n_buckets = 2;
@@ -1324,6 +1341,7 @@ mod golden;
 /// history worker's request path, so a change to one must not move these.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn display_answers_are_pinned() {
+    let _fixture = FIXTURES.acquire().await.unwrap();
     use golden::{Transcript, Upload};
     let root = tempfile::tempdir().unwrap();
     let mut a = spec(0, 1, 10, true, "");
@@ -1464,6 +1482,7 @@ async fn display_answers_are_pinned() {
 /// unchanged archive rows survive the next preparation without being rechecked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_preparation_checks_sizes_without_scanning_rows_or_serving_them() {
+    let _fixture = FIXTURES.acquire().await.unwrap();
     let root = tempfile::tempdir().unwrap();
     let archive = write_shard(root.path(), &spec(0, 100, 199, true, ""), &records(10, &[]));
     let recent = write_shard(

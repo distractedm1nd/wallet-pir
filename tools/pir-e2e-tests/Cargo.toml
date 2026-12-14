@@ -110,9 +110,9 @@ wallet-recovery-tests = [
 ]
 
 [dependencies]
-zcash_client_sqlite = { package = "zakura-client-sqlite", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "d00a04b2195df5695dd69da06ab10aca438a71b2", features = ["orchard", "test-dependencies", "transparent-inputs", "unstable"], optional = true }
-zcash_client_backend = { package = "zakura-client-backend", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "d00a04b2195df5695dd69da06ab10aca438a71b2", features = ["orchard", "test-dependencies"], optional = true }
-zakura-pq-keys = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "d00a04b2195df5695dd69da06ab10aca438a71b2", optional = true }
+zcash_client_sqlite = { package = "zakura-client-sqlite", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "e9e7954063a72bd05ab806f12f24de9948b3ee42", features = ["orchard", "test-dependencies", "transparent-inputs", "unstable"], optional = true }
+zcash_client_backend = { package = "zakura-client-backend", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "e9e7954063a72bd05ab806f12f24de9948b3ee42", features = ["orchard", "test-dependencies"], optional = true }
+zakura-pq-keys = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "e9e7954063a72bd05ab806f12f24de9948b3ee42", optional = true }
 zcash_protocol = { package = "zakura-protocol", version = "7.0.0", optional = true }
 zcash_primitives = { package = "zakura-primitives", version = "7.0.0", optional = true }
 rusqlite = { version = "0.37", features = ["bundled"], optional = true }

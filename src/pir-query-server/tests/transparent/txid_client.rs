@@ -1006,8 +1006,9 @@ fn routes_match_whitelist_and_no_txid_in_path_or_body() {
         );
         assert_eq!(sent.method, route.method());
         assert_eq!(sent.template, route.template());
-        // Templates carry no ids: no digit outside the version prefix.
-        assert!(!sent.template["/v1".len()..].contains(|c: char| c.is_ascii_digit()));
+        // Only the version prefix may contain a digit.
+        let suffix = sent.template.strip_prefix("/transparent/v1/txid/").unwrap();
+        assert!(!suffix.contains(|c: char| c.is_ascii_digit()));
         for txid in &txids {
             let mut reversed = txid.0;
             reversed.reverse();
