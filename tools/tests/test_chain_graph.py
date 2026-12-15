@@ -120,14 +120,22 @@ class ConsumerTests(unittest.TestCase):
             return {'packages': [{'id': 'c', 'name': manifest.parent.name + '-consumer', 'source': None},
                                  {'id': 'x', 'name': 'pir-runtime', 'source': None}],
                     'resolve': {'root': 'c', 'nodes': [{'id': 'c', 'deps': []}, {'id': 'x', 'deps': []}]}}
-        with patch.object(graph, 'metadata', side_effect=metadata), \
+        with patch.object(graph, 'metadata', side_effect=metadata) as resolve, \
                 patch.object(graph.subprocess, 'run') as run, \
                 self.assertRaisesRegex(SystemExit, 'repository package pir-runtime'):
             graph.main([])
+        self.assertEqual(resolve.call_count, len(graph.consumers()))
+        run.assert_not_called()
+
+    def test_type_checks_use_the_resolved_lockfile(self):
+        with patch.dict(graph.os.environ, {'WALLET_PIR_FAST_TESTS': '0'}), \
+                patch.object(graph, 'examine', return_value=([], Path('consumer'))), \
+                patch.object(graph.subprocess, 'run') as run:
+            graph.main(['--offline'])
         self.assertEqual(run.call_count, len(graph.consumers()))
         for call in run.call_args_list:
             command = call.args[0]
-            self.assertEqual(command[:2], ['cargo', 'metadata'])
+            self.assertEqual(command[:2], ['cargo', 'check'])
             self.assertIn('--locked', command)
             self.assertIn('--offline', command)
 

@@ -252,9 +252,6 @@ def examine(directory, kind, options, source, offline):
     # prune optional packages when it replaces the workspace root.
     manifest = consumer / 'Cargo.toml'
     fresh = metadata(manifest, offline)
-    subprocess.run(['cargo', 'metadata', '--format-version', '1', '--locked',
-                    '--offline', '--manifest-path', str(manifest)],
-                   cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
     found = local_dependency_problems(fresh)
     for rule in checks(kind):
         found.extend(rule(fresh))
