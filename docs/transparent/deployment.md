@@ -78,7 +78,7 @@ has no schema field. Keep the verified publication immutable.
 
 Generate the probe from the first verified mainnet v13 publication with sealed
 directories and pages in both tiers. The release workflow requires the v13 probe.
-The historical v12 capture lives in `evidence/transparent/transparent-history-v12.json`.
+The [v12 capture](https://github.com/valargroup/wallet-pir/blob/b35fd1fe0588b7c98854c2df4e86e594cda69db1/tools/deploy/probe/transparent-history.json) remains in Git history.
 
 ```sh
 CANDIDATE="$REPORTS/transparent-history.json"

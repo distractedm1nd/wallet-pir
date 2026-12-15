@@ -599,6 +599,8 @@ async fn unified_publisher_drives_independent_full_history_and_display_consumers
             "data_dir": history,
             "publication_root": out.join("history-publisher"),
             "initial_publication": history_bootstrap,
+            "range_profile": filter::RANGE_PROFILE_V2.name,
+            "directory_choice": publication::DirectoryChoice::All,
             "recent_from": 2,
             "recent_geometry": "decoupled-2k-8k",
             "archive_geometry": "decoupled-32k-32k",
