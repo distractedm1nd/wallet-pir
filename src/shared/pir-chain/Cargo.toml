@@ -52,7 +52,7 @@ zcash_protocol = { package = "zakura-protocol", version = "7.0.0" }
 # It depends only on zakura-protocol and two hash crates, so reading transactions does
 # not compile the Sapling, Orchard or Halo2 stack. It checks framing, not curve points
 # or proofs.
-zcash_transaction_wire = { package = "zakura-transaction-wire", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "e9e7954063a72bd05ab806f12f24de9948b3ee42" }
+zcash_transaction_wire = { package = "zakura-transaction-wire", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "bb74ae807fbe24ea3c6466434404562e478bb60f" }
 orchard = { package = "zakura-orchard", version = "7.0.0", default-features = false, features = ["std", "backend-halo2"], optional = true }
 # Pinned to the same revision as `zakura-chain`, and it must stay that way: the
 # `rocksdb` reader opens the node's database directly, so its format must match
@@ -60,7 +60,7 @@ orchard = { package = "zakura-orchard", version = "7.0.0", default-features = fa
 zakura-state = { git = "https://github.com/zakura-core/zakura.git", rev = "45ceb95cdca28650de91c79c4b8790d12efc29a0", optional = true }
 # Receiver recovery is wallet-libraries' canonical codec, at the revision the
 # services pin. wallet-pir consumes wallet-libraries, never the reverse.
-zakura-pir-protocol = { version = "=0.2.0-rc.2", default-features = false, features = ["receiver-crypto"], optional = true }
+zakura-pir-protocol = { version = "=0.2.0-rc.3", default-features = false, features = ["receiver-crypto"], optional = true }
 
 [dev-dependencies]
 axum = "0.7"
