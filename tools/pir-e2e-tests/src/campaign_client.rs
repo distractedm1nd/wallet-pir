@@ -1,16 +1,15 @@
 //! Standalone v13 wallet process for the local HTTP campaign.
-use std::{cell::Cell, io::Read, process::ExitCode, time::Duration};
+use std::{io::Read, process::ExitCode, time::Duration};
 use zakura_pir_client::transparent::{engine as transparent_wallet, filter as transparent_filter};
 use zakura_pir_client::transparent::{
     FilterSource, HttpExchange, HttpFailure, HttpReply, HttpRequest, ShardTransport,
     TransparentPirHttp,
 };
-struct Exchange<'a> {
-    invalidated: &'a Cell<bool>,
+struct Exchange {
     origin: String,
     client: reqwest::blocking::Client,
 }
-impl HttpExchange for Exchange<'_> {
+impl HttpExchange for Exchange {
     fn send(&self, request: &HttpRequest) -> Result<HttpReply, HttpFailure> {
         let method = reqwest::Method::from_bytes(request.method.as_str().as_bytes()).unwrap();
         let mut response = self
@@ -46,12 +45,6 @@ impl HttpExchange for Exchange<'_> {
         if success && body.len() > limit {
             return Err(HttpFailure::TooLarge);
         }
-        if matches!(status, 409 | 503)
-            && serde_json::from_slice::<serde_json::Value>(&body)
-                .is_ok_and(|json| json["error"] == "publication invalidated by reorg")
-        {
-            self.invalidated.set(true);
-        }
         Ok(HttpReply {
             status,
             retry_after,
@@ -61,13 +54,8 @@ impl HttpExchange for Exchange<'_> {
     }
 }
 fn main() -> ExitCode {
-    let invalidated = Cell::new(false);
-    match run(&invalidated) {
+    match run() {
         Ok(()) => ExitCode::SUCCESS,
-        Err(_) if invalidated.get() => {
-            eprintln!("publication invalidated by reorg");
-            ExitCode::from(75)
-        }
         Err(err) => {
             eprintln!("{err}");
             ExitCode::FAILURE
@@ -75,17 +63,16 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(invalidated: &Cell<bool>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let args: Vec<_> = std::env::args().collect();
     if args.len() == 5 && args[2] == "--display" {
-        return lookup(&args[1], &args[3], &args[4], invalidated);
+        return lookup(&args[1], &args[3], &args[4]);
     }
     if args.len() != 4 {
         return Err("usage: campaign-client ORIGIN TABLE_KEYS_HEX BIRTHDAY".into());
     }
     let mut http = TransparentPirHttp::new(
         Exchange {
-            invalidated,
             origin: args[1].clone(),
             client: reqwest::blocking::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
@@ -152,13 +139,11 @@ pub fn lookup(
     origin: &str,
     txid: &str,
     height: &str,
-    invalidated: &Cell<bool>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let txid: [u8; 32] = hex::decode(txid)?
         .try_into()
         .map_err(|_| "txid must be 32 bytes")?;
     let mut transport = TxidHttp::new(Exchange {
-        invalidated,
         origin: origin.into(),
         client: reqwest::blocking::Client::builder()
             .redirect(reqwest::redirect::Policy::none())

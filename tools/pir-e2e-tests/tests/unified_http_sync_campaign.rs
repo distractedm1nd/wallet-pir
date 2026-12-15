@@ -339,8 +339,20 @@ fn provider(
 }
 impl Provider {
     async fn wait_through(&mut self, history: &str, display: &str, height: u64) {
-        wait_through(&mut self.process, history, "/v2/shards/init", height).await;
-        wait_through(&mut self.process, display, "/v2/txid/init", height).await;
+        wait_through(
+            &mut self.process,
+            history,
+            "/transparent/v1/shards/init",
+            height,
+        )
+        .await;
+        wait_through(
+            &mut self.process,
+            display,
+            "/transparent/v1/txid/init",
+            height,
+        )
+        .await;
     }
     /// Without a reachable publisher the host refuses to start: service
     /// discovery fails before any listener is bound, and the process exits.
@@ -736,7 +748,7 @@ async fn unified_publisher_drives_independent_full_history_and_display_consumers
         tip.store(height, Ordering::Release);
         publisher.start();
         let deadline = Instant::now() + Duration::from_secs(300);
-        while json(&origins[2], "/v2/shards/init")
+        while json(&origins[2], "/transparent/v1/shards/init")
             .await
             .is_none_or(|s| s["covered_through"] != height)
         {
@@ -752,7 +764,7 @@ async fn unified_publisher_drives_independent_full_history_and_display_consumers
         wait_through(
             &mut providers[1].process,
             &origins[3],
-            "/v2/txid/init",
+            "/transparent/v1/txid/init",
             height,
         )
         .await;
@@ -810,36 +822,43 @@ async fn unified_publisher_drives_independent_full_history_and_display_consumers
     no_builds(&origins, &out).await;
     canonical.store(false, Ordering::Release);
     let deadline = Instant::now() + Duration::from_secs(30);
+    // The wallet requests no error body for the map. Check the server's
+    // reason independently, then verify that the wallet rejects the map.
+    let probe = reqwest::Client::new();
     loop {
-        let error = tokio::time::timeout(
-            deadline.saturating_duration_since(Instant::now()),
-            tokio::process::Command::new(&client)
-                .args([origins[0].as_str(), &wallet_keys(), "0"])
-                .kill_on_drop(true)
-                .output(),
-        )
-        .await
-        .expect("reorg check timed out")
-        .unwrap();
-        if !error.status.success() {
-            assert_eq!(
-                error.status.code(),
-                Some(75),
-                "{}",
-                String::from_utf8_lossy(&error.stderr)
-            );
-            assert_eq!(
-                String::from_utf8_lossy(&error.stderr).trim(),
-                "publication invalidated by reorg"
-            );
+        let response = probe
+            .get(format!("{}/transparent/v1/filters/shards", origins[0]))
+            .timeout(deadline.saturating_duration_since(Instant::now()))
+            .send()
+            .await
+            .unwrap();
+        if response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+            let refusal = response.json::<serde_json::Value>().await.unwrap();
+            assert_eq!(refusal["error"], "publication invalidated by reorg");
             break;
         }
+        assert!(response.status().is_success(), "{}", response.status());
         assert!(
             Instant::now() < deadline,
             "confirmed noncanonical history still serves"
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    let error = tokio::time::timeout(
+        deadline.saturating_duration_since(Instant::now()),
+        tokio::process::Command::new(&client)
+            .args([origins[0].as_str(), &wallet_keys(), "0"])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("reorg check timed out")
+    .unwrap();
+    assert_eq!(error.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&error.stderr).trim(),
+        "transparent PIR service returned HTTP 503"
+    );
     ledger.record("noncanonical_refused", serde_json::json!({"height":10}));
     for provider in &mut providers {
         provider.process.stop().await;
