@@ -53,22 +53,19 @@ async fn distinct_archive_geometry_is_declared_without_archive_runtime_or_reacha
     server.abort();
 }
 #[tokio::test]
-#[ignore = "explicit frozen released391 process qualification; build isolated harness first"]
-async fn released391_recovers_archive_and_recent_then_recent_during_archive_outage() {
-    released_recovery(&DECOUPLED_2K_8K).await;
+#[ignore = "requires WALLET_PIR_CAMPAIGN_CLIENT and the local provider fixtures"]
+async fn campaign_recovers_archive_and_recent_then_recent_during_archive_outage() {
+    campaign_archive_recovery(&DECOUPLED_2K_8K).await;
 }
 #[tokio::test]
-#[ignore = "explicit frozen released391 process qualification; build isolated harness first"]
-async fn released391_recovers_32k_archive_pages_with_2k_recent() {
-    released_recovery(&DECOUPLED_32K_32K).await;
+#[ignore = "requires WALLET_PIR_CAMPAIGN_CLIENT and the local provider fixtures"]
+async fn campaign_recovers_32k_archive_pages_with_2k_recent() {
+    campaign_archive_recovery(&DECOUPLED_32K_32K).await;
 }
-async fn released_recovery(archive_geometry: &'static Geometry) {
+async fn campaign_archive_recovery(archive_geometry: &'static Geometry) {
     let dir = tempfile::tempdir().unwrap();
     let map = fixture_in(dir.path(), archive_geometry, true);
-    retain_fixture(
-        &format!("released391-{}", archive_geometry.name),
-        dir.path(),
-    );
+    retain_fixture(&format!("campaign-{}", archive_geometry.name), dir.path());
     let terminal = terminal(dir.path(), &map);
     terminal.spawn_prewarm().await.unwrap();
     let archive_metrics = terminal.metrics().clone();
@@ -128,7 +125,7 @@ async fn released_recovery(archive_geometry: &'static Geometry) {
     let (archive, archive_server) = serve_app(app).await;
     let state = recent(dir.path(), &map, Archive::new(&archive, vec![]).unwrap());
     let (origin, server) = serve(state).await;
-    let recovered = frozen(origin.clone(), 1, FIRST).await;
+    let recovered = campaign_recovery(origin.clone(), 1, FIRST).await;
     // Independent source-event oracle: one historical receive, then its spend.
     assert_eq!(
         recovered,
@@ -153,7 +150,7 @@ async fn released_recovery(archive_geometry: &'static Geometry) {
         submissions.lock().unwrap().clear();
         let before = transparent_shared::runtime::metrics::Metrics::get(&archive_metrics.queries);
         assert!(
-            !frozen_output(origin.clone(), 1, FIRST).await.status.success(),
+            !campaign_output(origin.clone(), 1, FIRST).await.status.success(),
             "released client must refuse directory/page corruption and page-only setup identity mismatch"
         );
         assert_eq!(
@@ -187,7 +184,7 @@ async fn released_recovery(archive_geometry: &'static Geometry) {
         );
     }
     archive_server.stop().await;
-    let recent = frozen(origin.clone(), 2, FIRST + 2).await;
+    let recent = campaign_recovery(origin.clone(), 2, FIRST + 2).await;
     assert_eq!(recent["matched_shards"], serde_json::json!([1]));
     assert_eq!(
         recent["utxos"],
@@ -539,8 +536,8 @@ async fn archive_upload_overload_and_disconnect_release_existing_admission() {
 }
 
 #[tokio::test]
-#[ignore = "explicit frozen released391 process qualification; build isolated harness first"]
-async fn released391_accepts_distinct_archive_geometry_and_recovers_recent_while_archive_is_down() {
+#[ignore = "requires WALLET_PIR_CAMPAIGN_CLIENT and the local provider fixtures"]
+async fn campaign_accepts_distinct_archive_geometry_and_recovers_recent_while_archive_is_down() {
     let dir = tempfile::tempdir().unwrap();
     let map = fixture(dir.path(), &DECOUPLED_32K_32K);
     let state = recent(
@@ -549,7 +546,7 @@ async fn released391_accepts_distinct_archive_geometry_and_recovers_recent_while
         Archive::new("http://127.0.0.1:1", vec![]).unwrap(),
     );
     let (origin, server) = serve(state).await;
-    let recovered = frozen(origin, 2, FIRST + 2).await;
+    let recovered = campaign_recovery(origin, 2, FIRST + 2).await;
     assert_eq!(recovered["covered_through"], FIRST + 3);
     assert_eq!(recovered["matched_shards"], serde_json::json!([1]));
     assert_eq!(recovered["unresolved"], 0);

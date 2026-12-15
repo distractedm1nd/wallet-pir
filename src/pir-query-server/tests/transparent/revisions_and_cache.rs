@@ -30,6 +30,8 @@ use transparent_events::{ReceiveEvent, TransparentEvent, Txid};
 use transparent_filter::{BlockHash, ScriptBytes, SealParameters, ShardMap};
 #[path = "support/artifact_validation.rs"]
 mod artifact_validation;
+#[path = "common/fixtures.rs"]
+mod fixtures;
 #[path = "support/record_write.rs"]
 mod record_write;
 #[path = "support/revision.rs"]
@@ -223,15 +225,6 @@ async fn get(state: &ServiceState, path: &str) -> (StatusCode, Vec<u8>) {
     (status, body.to_vec())
 }
 
-// These tests measure cache behavior. A cold request includes runtime
-// construction on the low-priority pool, just like display prewarming.
-fn cold_config() -> ServiceConfig {
-    ServiceConfig {
-        query_deadline: std::time::Duration::from_secs(120),
-        ..ServiceConfig::default()
-    }
-}
-
 fn state_with(dir: &Path, config: ServiceConfig) -> ServiceState {
     let set = ShardSet::open(dir, DEFAULT_RETAIN_REVISIONS).expect("load");
     ServiceState::build(set, config).expect("state")
@@ -304,6 +297,7 @@ fn a_set_holding_a_superseded_revision_loads() {
 
 #[tokio::test]
 async fn retained_history_artifacts_are_checked_and_stay_withdrawn_after_reopening() {
+    let _fixture = fixtures::acquire().await;
     let dir = tempfile::tempdir().unwrap();
     let (old, new) = two_revisions(dir.path());
     let options = LoadOptions::whole(DEFAULT_RETAIN_REVISIONS);
@@ -334,6 +328,7 @@ async fn retained_history_artifacts_are_checked_and_stay_withdrawn_after_reopeni
 
 #[tokio::test]
 async fn a_failed_current_history_artifact_withdraws_typed_readiness() {
+    let _fixture = fixtures::acquire().await;
     let dir = tempfile::tempdir().unwrap();
     let (_, new) = two_revisions(dir.path());
     let options = LoadOptions::whole(DEFAULT_RETAIN_REVISIONS);
@@ -416,9 +411,10 @@ fn a_revision_ahead_of_the_map_is_refused() {
 /// ask about.
 #[tokio::test]
 async fn each_revision_is_answered_under_its_own_identity() {
+    let _fixture = fixtures::acquire().await;
     let dir = tempfile::tempdir().unwrap();
     let (old, new) = two_revisions(dir.path());
-    let state = state_with(dir.path(), cold_config());
+    let state = state_with(dir.path(), ServiceConfig::default());
 
     let mut setups = Vec::new();
     for revision in [&old, &new] {
@@ -447,6 +443,7 @@ async fn each_revision_is_answered_under_its_own_identity() {
 /// revision would both be worse — the second silently so.
 #[tokio::test]
 async fn a_pruned_revision_is_refused_with_the_current_map_digest() {
+    let _fixture = fixtures::acquire().await;
     let dir = tempfile::tempdir().unwrap();
     let (_, new) = two_revisions(dir.path());
     let state = state_with(dir.path(), ServiceConfig::default());
@@ -479,6 +476,7 @@ async fn a_pruned_revision_is_refused_with_the_current_map_digest() {
 /// as the two services disagreeing about the set.
 #[tokio::test]
 async fn the_served_map_matches_its_advertised_digest() {
+    let _fixture = fixtures::acquire().await;
     let dir = tempfile::tempdir().unwrap();
     two_revisions(dir.path());
     let state = state_with(dir.path(), ServiceConfig::default());
@@ -517,11 +515,12 @@ async fn the_served_map_matches_its_advertised_digest() {
 /// The previous implementation built outside the lock, so this test would have
 /// counted eight builds and thrown seven away — the worst possible behaviour at
 /// exactly the moment the worker is busiest.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_cold_requests_build_once() {
+    let _fixture = fixtures::acquire().await;
     let dir = tempfile::tempdir().unwrap();
     let (_, new) = two_revisions(dir.path());
-    let state = state_with(dir.path(), cold_config());
+    let state = state_with(dir.path(), ServiceConfig::default());
 
     let path = format!("/v2/shards/0/revisions/{new}/setup/directory/0");
     let mut tasks = Vec::new();
@@ -552,8 +551,9 @@ async fn concurrent_cold_requests_build_once() {
 /// previous cache had no budget to exceed: it grew until the unit's
 /// `MemoryMax` killed the process, which is a miss the operator finds out about
 /// from the journal.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_second_runtime_evicts_the_first_rather_than_exceeding_the_budget() {
+    let _fixture = fixtures::acquire().await;
     let dir = tempfile::tempdir().unwrap();
     let (_, new) = two_revisions(dir.path());
     let budget = one_runtime(Table::Directory).max(one_runtime(Table::Pages));
@@ -561,7 +561,7 @@ async fn a_second_runtime_evicts_the_first_rather_than_exceeding_the_budget() {
         dir.path(),
         ServiceConfig {
             cache_bytes: budget,
-            ..cold_config()
+            ..ServiceConfig::default()
         },
     );
 
@@ -594,8 +594,9 @@ async fn a_second_runtime_evicts_the_first_rather_than_exceeding_the_budget() {
 /// the alternative to refusing is not better service, it is being killed by the
 /// OOM reaper partway through someone else's query. The refusal is retryable
 /// and says so.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_request_that_cannot_fit_the_budget_is_refused_retryably() {
+    let _fixture = fixtures::acquire().await;
     let dir = tempfile::tempdir().unwrap();
     let (_, new) = two_revisions(dir.path());
     let state = state_with(
@@ -638,8 +639,9 @@ async fn a_request_that_cannot_fit_the_budget_is_refused_retryably() {
 /// thing standing between a corrupted file and a served runtime is the check
 /// on the way back in. Without it, releasing the plaintext would have traded a
 /// memory saving for a hole in the verification.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_segment_corrupted_after_loading_fails_its_build() {
+    let _fixture = fixtures::acquire().await;
     let dir = tempfile::tempdir().unwrap();
     let (_, new) = two_revisions(dir.path());
     let state = state_with(dir.path(), ServiceConfig::default());
@@ -671,8 +673,9 @@ async fn a_segment_corrupted_after_loading_fails_its_build() {
 /// believe it had room it does not have, and would then admit work on the
 /// strength of it. Refusing is the correct answer even though it is the worse
 /// one for the request being refused.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_runtime_in_use_is_not_evicted_to_make_room() {
+    let _fixture = fixtures::acquire().await;
     let dir = tempfile::tempdir().unwrap();
     let (_, new) = two_revisions(dir.path());
     let set = ShardSet::open(dir.path(), DEFAULT_RETAIN_REVISIONS).expect("load");
@@ -743,8 +746,9 @@ async fn a_runtime_in_use_is_not_evicted_to_make_room() {
 /// budget that could carry one bound and one built runtime now holds both
 /// without evicting either. The charge on the cached one could only fall, so
 /// every admission that succeeded before still succeeds.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_built_runtime_returns_its_unused_reservation_to_the_budget() {
+    let _fixture = fixtures::acquire().await;
     let dir = tempfile::tempdir().unwrap();
     let (_, new) = two_revisions(dir.path());
     let set = ShardSet::open(dir.path(), DEFAULT_RETAIN_REVISIONS).expect("load");
@@ -787,8 +791,9 @@ async fn a_built_runtime_returns_its_unused_reservation_to_the_budget() {
 /// disk cache, and becomes ready under exactly that budget: every target
 /// warm, nothing evicted or refused, each snapshot charged its file length.
 /// A restart restores both from disk at the same charge.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn background_warming_respects_memory_and_disk_budgets() {
+    let _fixture = fixtures::acquire().await;
     use transparent_shared::runtime::disk::DiskCache;
     use transparent_shared::runtime::warm_bytes;
     let root = tempfile::tempdir().unwrap();
@@ -877,8 +882,9 @@ async fn background_warming_respects_memory_and_disk_budgets() {
     assert!(metrics.resident_bytes.load(Ordering::Relaxed) <= planned);
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn revision_churn_bounds_runtimes_and_collects_idle_snapshots() {
+    let _fixture = fixtures::acquire().await;
     use pir_query_server::transparent::history::live::{Command, LiveService, Publication};
     use transparent_shared::history::shardset::LoadOptions;
     let root = tempfile::tempdir().unwrap();
@@ -1002,6 +1008,7 @@ async fn revision_churn_bounds_runtimes_and_collects_idle_snapshots() {
 /// holds its lock, keeping readiness and subsequent control operations responsive.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn blocked_collection_keeps_status_and_readiness_responsive() {
+    let _fixture = fixtures::acquire().await;
     use pir_query_server::transparent::history::live::{Command, LiveService, Publication};
     use std::time::Duration;
     use transparent_shared::history::shardset::LoadOptions;
@@ -1207,11 +1214,13 @@ async fn blocked_publication_write(invalidate: bool) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn blocked_activation_keeps_executor_responsive() {
+    let _fixture = fixtures::acquire().await;
     blocked_publication_write(false).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn blocked_invalidation_refuses_without_blocking_executor() {
+    let _fixture = fixtures::acquire().await;
     blocked_publication_write(true).await;
 }
 
@@ -1220,8 +1229,9 @@ async fn blocked_invalidation_refuses_without_blocking_executor() {
 /// place and after. The candidate stays prepared, nothing retries on its own,
 /// and a later activation by the controller succeeds. A post-rename failure
 /// leaves the new record on disk, which a restart serves.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failed_activation_write_installs_nothing() {
+    let _fixture = fixtures::acquire().await;
     use pir_query_server::transparent::history::live::{Command, LiveService, Publication};
     use transparent_shared::history::shardset::LoadOptions;
     let root = tempfile::tempdir().unwrap();
@@ -1327,8 +1337,9 @@ async fn a_failed_activation_write_installs_nothing() {
 
 /// Hot activation keeps the old revision usable, shares bounded runtime state,
 /// and refuses orphaned answers after a reorg without restarting the server.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_prepare_activate_and_invalidate() {
+    let _fixture = fixtures::acquire().await;
     use pir_query_server::transparent::history::live::{Command, LiveService, Publication};
     use transparent_shared::history::shardset::LoadOptions;
     let root = tempfile::tempdir().unwrap();
@@ -1573,8 +1584,9 @@ mod burst_query;
 /// nothing, and the offer is carried in the durable active record a
 /// restart reads. A reorg between preparation and activation still fences
 /// the candidate.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn prepared_runtimes_serve_preparation_and_restart_within_reorg_fences() {
+    let _fixture = fixtures::acquire().await;
     use pir_query_server::transparent::history::live::{Command, LiveService, Publication};
     use std::path::PathBuf;
     use transparent_shared::history::shardset::LoadOptions;
@@ -1758,8 +1770,9 @@ fn an_invalidated_preparation_stops_between_segments() {
 }
 
 /// Restart and restaging do not require semantic evidence or read runtime bodies.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn required_material_checks_size_without_warming_or_rehashing() {
+    let _fixture = fixtures::acquire().await;
     use transparent_shared::runtime::{disk::ShippedRuntimes, prebuild::prepare_publication};
     let root = tempfile::tempdir().unwrap();
     two_revisions(root.path());
@@ -1802,6 +1815,7 @@ async fn required_material_checks_size_without_warming_or_rehashing() {
 
 #[tokio::test]
 async fn a_cold_archive_is_ready_before_any_runtime_is_loaded() {
+    let _fixture = fixtures::acquire().await;
     let root = tempfile::tempdir().unwrap();
     two_revisions(root.path());
     let set = ShardSet::open_for_serving(root.path(), &LoadOptions::whole(3)).unwrap();

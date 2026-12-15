@@ -150,7 +150,7 @@ def main():
             tests = build(["test", "-p", "pir-e2e-tests", "--features", test_features,
                             "--test", TEST, *(["--test", "transparent_provider_installation"] if unified else []), "--no-run"], log)
             client = (build(["build", "-p", "pir-e2e-tests", "--features", test_features, "--bin", "campaign-client"], log)["campaign-client"]
-                      if args.products in ("all", "transparent") else None)
+                      if args.products != "receiver" else None)
         binaries.update(tests)
         if client is not None:
             binaries["campaign-client"] = client

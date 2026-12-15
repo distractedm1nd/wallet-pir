@@ -105,7 +105,7 @@ wallet or weakening validation. No deployment or new infrastructure is authorize
 The [2026-10-09 redeploy](https://github.com/valargroup/wallet-pir/blob/c00c2101e85fb9518ef8509f4478ed097ce49814/evidence/transparent/fleet-redeploy-2026-10-09/README.md) moved the
 history workers and the controller to `a317455e`. Operations source now pins those
 bytes, and the adapter the reconciler runs, for v11 schema operations
-([deployment](deployment.md#portable-activity-worker-executables)). These items remain;
+([deployment](https://github.com/valargroup/wallet-pir/blob/b35fd1fe0588b7c98854c2df4e86e594cda69db1/docs/transparent/deployment.md#portable-activity-worker-executables)). These items remain;
 the last two were found during the redeploy.
 
 - [ ] Stage the operations source that carries the new pins on the coordinator with
@@ -364,7 +364,7 @@ Vizor, sending and distribution remain excluded. [Starting observations](https:/
   recipe/preflight after the reproduced bytecode integrity defect, then cut over.
   Source preflight refused worker `shard-control` clients issued by the running
   replica reconciler. Reconciler control attribution
-  ([deployment](deployment.md#immutable-operation-source-staging-over-ssh)) is fixture-tested only. Before
+  ([deployment](https://github.com/valargroup/wallet-pir/blob/b35fd1fe0588b7c98854c2df4e86e594cda69db1/docs/transparent/deployment.md#immutable-operation-source-staging-over-ssh)) is fixture-tested only. Before
   relying on it, check read-only on the coordinator that the reconciler snapshot is
   `verified` with the root-observed fragment/script pins, then rerun source
   preflight and keep the private evidence. A refusal whose controls are carried
@@ -592,7 +592,7 @@ client or map of the old layout is supported.
 - [ ] Repin `transparent-txid-client` in wallet-libraries and update its
   fixtures (`recent_window`, one query).
 - [ ] G, Roman: approve and run the fresh-lineage cutover (request and phases
-  in [deployment](deployment.md#txid-display-one-query-cutover-prepared-2026-10-11)).
+  in [deployment](https://github.com/valargroup/wallet-pir/blob/b35fd1fe0588b7c98854c2df4e86e594cda69db1/docs/transparent/deployment.md#txid-display-one-query-cutover-prepared-2026-10-11)).
 - [ ] After the cutover: a found and an absent live lookup each send one
   query, and the recent shard holds at least 90,000 entries.
 
@@ -639,7 +639,7 @@ N=1 buckets; no paid infrastructure; commit to `main`.
 ## Txid display backfill below 3,407,001 (proposed 2026-10-07)
 
 Plan and change sheet:
-[deployment](deployment.md#txid-display-backfill-below-3407001-proposed).
+[deployment](https://github.com/valargroup/wallet-pir/blob/b35fd1fe0588b7c98854c2df4e86e594cda69db1/docs/transparent/deployment.md#txid-display-backfill-below-3407001-proposed).
 Sizing:
 [evidence](https://github.com/valargroup/wallet-pir/blob/c00c2101e85fb9518ef8509f4478ed097ce49814/evidence/transparent/txid-display-backfill-sizing-2026-10-07/README.md).
 Roman chose a genesis floor. Without a cutover, the live 24-archive window
@@ -665,7 +665,7 @@ starts dropping archives around mid-December 2026.
 - [ ] G1, Roman: choose the display-archive host. Recommended:
   `m-16vcpu-128gb` (about $672 a month) with today's layout. The alternative is
   `m-8vcpu-64gb` (about $336), which needs about two weeks of layout work
-  (variant C in [deployment](deployment.md#host-and-memory-options-for-genesis))
+  (variant C in [deployment](https://github.com/valargroup/wallet-pir/blob/b35fd1fe0588b7c98854c2df4e86e594cda69db1/docs/transparent/deployment.md#host-and-memory-options-for-genesis))
   and a client release.
 - [ ] Ops: raise the 64 GiB `cache_bytes` cap, and count page segments per
   archive in the window check (1,325 runtimes at cutover).

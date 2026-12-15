@@ -736,8 +736,8 @@ async fn installation_case(case: Case) {
         assert_eq!(before["runtime_readiness"]["preparation"]["built"], 0);
         assert_eq!(before["active_coverage"][0]["local"], false);
         assert_eq!(before["active_coverage"][1]["local"], true);
-        if std::env::var_os("WALLET_PIR_FROZEN_CLIENT").is_some() {
-            let recovered = frozen(origin.clone(), 1, FIRST).await;
+        if std::env::var_os("WALLET_PIR_CAMPAIGN_CLIENT").is_some() {
+            let recovered = campaign_recovery(origin.clone(), 1, FIRST).await;
             assert_eq!(
                 recovered,
                 serde_json::json!({
@@ -750,8 +750,8 @@ async fn installation_case(case: Case) {
                 })
             );
         } else {
-            // Ordinary CPU runs compare exact producer rows; explicit original
-            // client qualification compares the full independently derived ledger.
+            // Ordinary CPU runs compare exact producer rows; campaign
+            // qualification compares the full independently derived ledger.
             row_query(&origin, &set, 0).await;
             row_query(&origin, &set, 1).await;
         }
@@ -831,8 +831,8 @@ async fn independent_processes(
         );
         assert_eq!(observed["runtime_readiness"]["required"], true);
         assert_eq!(observed["runtime_readiness"]["preparation"]["built"], 0);
-        if std::env::var_os("WALLET_PIR_FROZEN_CLIENT").is_some() {
-            let recovered = frozen(endpoint.into(), 1, FIRST).await;
+        if std::env::var_os("WALLET_PIR_CAMPAIGN_CLIENT").is_some() {
+            let recovered = campaign_recovery(endpoint.into(), 1, FIRST).await;
             // Source-event oracle, independent of native table generation.
             assert_eq!(
                 recovered,
@@ -877,10 +877,10 @@ async fn independent_processes(
         "one-at-a-time encrypted load spans peer restart"
     );
     first = restarted;
-    if std::env::var_os("WALLET_PIR_FROZEN_CLIENT").is_some() {
+    if std::env::var_os("WALLET_PIR_CAMPAIGN_CLIENT").is_some() {
         assert_eq!(
-            frozen(origin.into(), 1, FIRST).await,
-            frozen(second_origin.clone(), 1, FIRST).await,
+            campaign_recovery(origin.into(), 1, FIRST).await,
+            campaign_recovery(second_origin.clone(), 1, FIRST).await,
             "restarted provider recovers the same independently checked ledger"
         );
     }

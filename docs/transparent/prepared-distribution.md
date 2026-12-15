@@ -486,52 +486,12 @@ identifies forwarding with `archive_forwarding`; it does not attest complete
 archive availability. Promoted local revisions remain available under the
 owner's existing retained-handle policy, with unchanged revocation fences.
 
-The fixed original released-client process is in
-`src/pir-query-server/tests/transparent/frozen-client`. Its isolated lock and source verifier
-exclude the server's newer library pin; build and execute it through the required
-repository wrapper. From the repository root, run
-`python3 src/pir-query-server/tests/transparent/frozen-client/run-tests.py --output .local-pir/provider-qualification-<new-id>`
-inside that wrapper. It records resolved metadata, the isolated lock digest,
-crate/source-byte checks and build preparation times separately, then executes
-each HTTP case under the existing 30-second guard. The runner enforces that fixed
-limit explicitly, independently of inherited `WALLET_PIR_CASE_SECONDS`, and runs
-lightweight override/receipt/failure controls before building. These hermetic
-controls do not replace the real client cases. It retains executable hashes,
-build times, resolved sources, case results and before/after raw host/cgroup
-observations in a new ignored output directory. Those host snapshots are shared-host
-diagnostics, not peak-memory measurement or proof of isolation.
-The independent-process case retains the actual service/operations archives,
-prepared producer files and current/inventory bytes before temporary teardown;
-the runner hashes every retained input. Its source guard uses the shared
-correctness identity, including tracked changes and untracked source inputs.
-
-The frozen-process cases in `assignment::provider` compare complete historical
-receive/spend recovery with source-event oracles, including actual 32k archive
-directory/page execution with 2k recent execution. Directory corruption, page-only
-answer corruption and page-only setup-epoch mismatch must refuse recovery without
-replaying uncertain submissions. The installation fixture also starts two independent
-provider processes with separate state directories, recovers through each endpoint,
-restarts one while the other answers encrypted work, and checks active service after
-publisher loss plus recent success/explicit historical refusal after archive loss.
-This installation fixture serves production-finalized artifacts over HTTPS; it is
-not the controller publication/update campaign. Ordinary CPU runs use exact source
-rows; the explicit frozen harness additionally checks each endpoint's source-event
-ledger oracle. Library execution
-is not unchanged-application execution. The fixed Vizor build's existing-origin
-TLS and same-origin display smoke remains mandatory; no application rebuild,
-upgrade, TLS bypass, production DNS or routing change is authorized here.
-
-On a worker limited to three CPUs, both `released391_*` archive cases exceed this
-harness's 30-second guard. Neither is a client hang or a wrong answer. In
-`released391_recovers_32k_archive_pages_with_2k_recent` (58.6 s unguarded), the
-in-process 32k archive terminal spends 49 s building its native runtimes from
-tables before any client starts. The whole frozen recovery takes 5.9 s, and each
-refused corrupt recovery takes under 0.3 s. Two build slots did not change this.
-`released391_recovers_archive_and_recent_then_recent_during_archive_outage` takes
-18.4 s alone. The guard kills the whole test process at the first deadline, so this
-case is reported missing rather than timing out itself. Shipping prepared runtimes
-to that terminal, or a host with more CPU, is the remaining fix for the 30-second
-gate.
+Run `python3 tools/transparent/scripts/unified-http-sync-campaign.py --products all`
+to test the workspace client against independent local providers. The runner
+sets `WALLET_PIR_CAMPAIGN_CLIENT` so the installation test compares each
+endpoint’s ledger against source events. Ordinary CPU tests compare producer
+rows. The campaign tests the current wallet libraries. Qualify the released
+wallet application separately.
 
 ## Controller update campaign
 
@@ -540,7 +500,7 @@ were deleted after `bee37567`: they depended on a fleet-era archive owner servin
 a planned assignment from local files, which query servers no longer support.
 Read them at that revision. The unified HTTPS campaign
 (`unified_http_sync_campaign`) covers current provider interruption, publication
-advancement and archive/recent recovery with the frozen released clients. The
+advancement and archive/recent recovery with the workspace client. The
 dated result below remains a historical observation of that removed campaign.
 
 ### 2026-10-19 local run

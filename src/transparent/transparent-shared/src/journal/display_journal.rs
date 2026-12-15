@@ -69,8 +69,13 @@ pub fn write(
     if bytes.len() > MAX_BYTES {
         return Err(bound());
     }
-    let dir = dir.join(V2X_DIR);
-    std::fs::create_dir_all(&dir)?;
+    let sidecars = dir.join(V2X_DIR);
+    if !sidecars.try_exists()? {
+        std::fs::create_dir_all(&sidecars)?;
+        // Persist the directory entry once, before the first sidecar.
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    let dir = sidecars;
     let path = dir.join(format!("{}.bin", hash.to_display_hex()));
     if path.exists() {
         if bounded_read(&path, MAX_BYTES)? != bytes {
@@ -86,7 +91,6 @@ pub fn write(
     file.sync_all()?;
     std::fs::rename(tmp, path)?;
     std::fs::File::open(&dir)?.sync_all()?;
-    std::fs::File::open(dir.parent().unwrap())?.sync_all()?;
     Ok(())
 }
 /// The block's published entries, derived from its source records.
