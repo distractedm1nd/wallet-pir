@@ -15,6 +15,24 @@ use std::path::Path;
 
 use crate::NodeError;
 
+/// A large prefix should not force single requests for the rest of a block.
+#[cfg(any(feature = "transparent", feature = "enhance"))]
+pub(crate) fn next_batch_width(asked: usize, got: usize, limit: usize) -> usize {
+    if got == asked {
+        (got * 2).min(limit)
+    } else {
+        got
+    }
+}
+
+#[cfg(all(test, any(feature = "transparent", feature = "enhance")))]
+#[test]
+fn batch_width_recovers_after_a_large_prefix() {
+    assert_eq!(next_batch_width(256, 16, 256), 16);
+    assert_eq!(next_batch_width(16, 16, 256), 32);
+    assert_eq!(next_batch_width(256, 256, 256), 256);
+}
+
 /// Bound on every response of a [`NodeClient::new`] client. The largest the receiver
 /// indexer reads is a verbose (verbosity 1) `getblock`, which lists one quoted
 /// transaction ID per transaction, allowed 128 bytes with separators and whitespace,
@@ -186,8 +204,10 @@ impl NodeClient {
     pub(crate) async fn prevout_batch(
         &self,
         mut txids: &[crate::chain::Hash],
-    ) -> Result<Vec<Option<crate::chain::Transaction>>, NodeError> {
+    ) -> Result<(Vec<Option<crate::chain::Transaction>>, u64), NodeError> {
+        let mut attempts = 0;
         let entries = loop {
+            attempts += 1;
             let params = txids.iter().map(|id| json!([id.to_string(), 0])).collect();
             match self.batch::<String>("getrawtransaction", params).await {
                 Err(NodeError::Oversized(_)) if txids.len() > 1 => {
@@ -215,7 +235,8 @@ impl NodeClient {
                 }
                 Ok(Some(tx))
             })
-            .collect()
+            .collect::<Result<Vec<_>, _>>()
+            .map(|batch| (batch, attempts))
     }
 
     /// One JSON-RPC 1.0 call to the node.
@@ -431,10 +452,12 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>(),
             [1, 2, 3, 4]
         );
-        assert_eq!(chain.lock().unwrap().batches, 6);
-        let (_, actions) = rpc.enhance_actions(1, &Prevouts::new(4)).await.unwrap();
+        assert_eq!(chain.lock().unwrap().batches, 7);
+        let prevouts = Prevouts::new(4);
+        let (_, actions) = rpc.enhance_actions(1, &prevouts).await.unwrap();
+        assert_eq!(prevouts.counts().batches, 7);
         assert_eq!(actions[0].fee_zatoshis, Some(100));
-        assert_eq!(chain.lock().unwrap().batches, 12);
+        assert_eq!(chain.lock().unwrap().batches, 14);
 
         chain
             .lock()

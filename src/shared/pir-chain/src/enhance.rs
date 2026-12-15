@@ -220,10 +220,13 @@ mod rpc {
                 let mut width = PREVOUT_BATCH;
                 while !pending.is_empty() {
                     let batch = &pending[..pending.len().min(width)];
-                    let fetched = self.prevout_batch(batch).await?;
-                    width = fetched.len();
-                    pending = &pending[width..];
-                    prevouts.counts.batches.fetch_add(1, Ordering::Relaxed);
+                    let (fetched, attempts) = self.prevout_batch(batch).await?;
+                    width = crate::rpc::next_batch_width(batch.len(), fetched.len(), PREVOUT_BATCH);
+                    pending = &pending[fetched.len()..];
+                    prevouts
+                        .counts
+                        .batches
+                        .fetch_add(attempts, Ordering::Relaxed);
                     prevouts
                         .counts
                         .fetched_transactions

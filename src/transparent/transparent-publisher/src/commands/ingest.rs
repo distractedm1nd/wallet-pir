@@ -51,6 +51,10 @@ struct Cli {
     /// binary must be built against the revision that node was built from.
     #[arg(long)]
     state_dir: Option<PathBuf>,
+    /// Reopen the secondary after this many blocks to follow live compaction.
+    /// Use zero for a static snapshot to keep the reader's cache warm.
+    #[arg(long, default_value_t = 4_096, requires = "state_dir")]
+    state_window_blocks: u64,
     /// Blocks extracted at once. `--state-dir` only.
     ///
     /// Held well below the host's core count by default: the coordinator serves
@@ -82,10 +86,10 @@ struct Cli {
     #[arg(long, default_value_t = crate::ingest::prevout::DEFAULT_CACHE_OUTPUTS)]
     cache_outputs: usize,
     /// Blocks between durable checkpoints.
-    #[arg(long, default_value_t = 1_000)]
+    #[arg(long, default_value_t = 1_000, value_parser = clap::value_parser!(u64).range(1..))]
     commit_every: u64,
     /// Blocks between progress lines.
-    #[arg(long, default_value_t = 1_000)]
+    #[arg(long, default_value_t = 1_000, value_parser = clap::value_parser!(u64).range(1..))]
     log_every: u64,
     /// Write each block's txid display source sidecar (`display-v2x/`)
     /// before its checkpoint: every transparent output, and every transparent
@@ -180,9 +184,15 @@ fn reconcile_state(reader: &StateReader, store: &mut EventStore, tip: u64) -> Re
     }
 }
 
-// Limit each secondary to a few thousand blocks so live compaction has less
-// time to remove tables that the secondary will need to reopen.
-const STATE_WINDOW_BLOCKS: u64 = 4_096;
+impl Cli {
+    fn window_end(&self, first: u64) -> u64 {
+        if self.state_window_blocks == 0 {
+            u64::MAX
+        } else {
+            first.saturating_add(self.state_window_blocks)
+        }
+    }
+}
 
 async fn open_state_reader(
     directory: &std::path::Path,
@@ -258,7 +268,7 @@ async fn run_state_backfill(cli: Cli, state_dir: PathBuf) -> Result<(), BoxError
     > = std::collections::VecDeque::new();
     let mut to_spawn = first;
     let mut height = first;
-    let mut window_end = first + STATE_WINDOW_BLOCKS;
+    let mut window_end = cli.window_end(first);
     while height <= stop {
         if height == window_end {
             // The previous window has drained. Checkpoint it before changing views.
@@ -272,7 +282,7 @@ async fn run_state_backfill(cli: Cli, state_dir: PathBuf) -> Result<(), BoxError
             if reader.block_hash(height - 1)? != last.block_hash.to_display_hex() {
                 return Err(format!("finalized chain changed before height {height}").into());
             }
-            window_end += STATE_WINDOW_BLOCKS;
+            window_end = cli.window_end(height);
         }
         while inflight.len() < workers && to_spawn <= stop && to_spawn < window_end {
             let reader = reader.clone();
@@ -445,4 +455,29 @@ pub async fn run(args: Vec<std::ffi::OsString>) -> Result<(), BoxError> {
         "event backfill complete"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backfill_intervals_and_snapshot_windows() {
+        for flag in ["--commit-every", "--log-every"] {
+            assert!(Cli::try_parse_from(["ingest-events", flag, "0"]).is_err());
+        }
+        let cli = Cli::try_parse_from(["ingest-events"]).unwrap();
+        assert_eq!(cli.window_end(10), 4106);
+        for (size, end) in [("0", u64::MAX), ("5", 15)] {
+            let cli = Cli::try_parse_from([
+                "ingest-events",
+                "--state-dir",
+                ".",
+                "--state-window-blocks",
+                size,
+            ])
+            .unwrap();
+            assert_eq!(cli.window_end(10), end);
+        }
+    }
 }

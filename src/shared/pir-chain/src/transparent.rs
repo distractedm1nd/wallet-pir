@@ -672,6 +672,7 @@ mod rpc {
             let found = self
                 .runtime
                 .block_on(self.client.prevout_batch(&[outpoint.hash]))?
+                .0
                 .pop()
                 .flatten();
             let Some(transaction) = found else {
@@ -821,11 +822,10 @@ mod rpc {
             let mut pending = wanted.as_slice();
             let mut width = PREVOUT_BATCH;
             while !pending.is_empty() {
-                let batch = self
-                    .prevout_batch(&pending[..pending.len().min(width)])
-                    .await?;
-                width = batch.len();
-                pending = &pending[width..];
+                let asked = pending.len().min(width);
+                let (batch, _) = self.prevout_batch(&pending[..asked]).await?;
+                width = crate::rpc::next_batch_width(asked, batch.len(), PREVOUT_BATCH);
+                pending = &pending[batch.len()..];
                 for transaction in batch.into_iter().flatten() {
                     cache.insert_transaction(&transaction);
                     fetched += 1;
