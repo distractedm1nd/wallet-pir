@@ -476,7 +476,7 @@ class FastBuildTests(unittest.TestCase):
         self.assertEqual(bins, [
             'enhance-pir-load-test',
             'hierarchical-filter-eval', 'pir-monitor', 'rate-query',
-            'txid-quality-canary', 'txid-rate'])
+            'shard-verify', 'txid-quality-canary', 'txid-rate'])
         self.assertEqual(hint_bins, [])
         # History and detail stay on the stable command. The reader targets stay
         # on every compile so a smaller diff cannot drop testing-node.
