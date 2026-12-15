@@ -57,8 +57,7 @@ SCRIPT_SHA256 = '35b6b436225c9c0871b8ea6b47c3e192d4080756fb6bbf781749f970f5704b4
 CONTROL = ('/usr/local/bin/shard-control', '/run/transparent-pir/control.sock')
 CONTROL_COMMAND = shlex.join(CONTROL)+' || [ "$?" -eq 1 ]'
 CONTROL_SHA256 = 'c5827d6ffd4521742577b98784b6f9b557b1e5724e88146716af2ae3f917dad8'
-# The installed portable worker shard-control since 2026-10-09
-# (activity_input_stage pin).
+# The installed portable worker shard-control since 2026-10-09.
 CONTROL_EXE_SHA256 = '9208555a4903945e6e7262df94db8934c532d83dad28d395b513ac1f9187bc66'
 MAX_EXE = 128 << 20
 SSH = '/usr/bin/ssh'

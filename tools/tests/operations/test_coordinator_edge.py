@@ -12,7 +12,6 @@ settings are exercised exactly as rendered.
 from datetime import datetime, timedelta, timezone
 import http.client
 import http.server
-import importlib.util
 import json
 from pathlib import Path
 import re
@@ -43,14 +42,6 @@ def site(text, host):
     return text[start:end]
 
 
-def load_schema_routing():
-    path = ROOT / 'tools/transparent/lib/activity_schema_routing.py'
-    spec = importlib.util.spec_from_file_location('activity_schema_routing', path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 class Rendering(unittest.TestCase):
     def test_render_keeps_both_sites_and_refuses_collapsing_them(self):
         text = rendered()
@@ -79,8 +70,41 @@ class Rendering(unittest.TestCase):
         self.assertNotIn('8489', after)
         self.assertEqual(after, rendered())
 
+    def test_guard_preserves_other_services_and_withdraws_parent_artifacts(self):
+        config = '''example.test {
+ handle @transparent_publication {
+  reverse_proxy 127.0.0.1:8094
+ }
+ handle @legacy_transparent_filters {
+  reverse_proxy 127.0.0.1:8090
+ }
+ handle_path /v1/filters/parents/* {
+  root * /public
+  file_server
+ }
+ handle_path /transparent/v1/filters/parents/* {
+  root * /public
+  file_server
+ }
+ handle /apm* { reverse_proxy 127.0.0.1:3002 }
+ handle { reverse_proxy 127.0.0.1:8080 }
+}
+'''
+        guarded = coordinator_edge.guard_coordinator(config)
+        self.assertEqual(guarded.count('503'), 4)
+        self.assertNotIn('8094', guarded)
+        self.assertNotIn('8090', guarded)
+        self.assertNotIn('file_server', guarded)
+        self.assertIn('handle /apm* { reverse_proxy 127.0.0.1:3002 }', guarded)
+        self.assertIn('handle { reverse_proxy 127.0.0.1:8080 }', guarded)
+
+    def test_unknown_coordinator_config_is_refused_before_mutation(self):
+        with self.assertRaises(ValueError):
+            coordinator_edge.guard_coordinator('example.test { reverse_proxy 127.0.0.1:8080 }')
+
+
     def test_maintenance_closes_filter_routes_on_both_sites(self):
-        guard = load_schema_routing().guard_coordinator
+        guard = coordinator_edge.guard_coordinator
         text = rendered().replace('\thandle /v1/status/* {', '\t@transparent_publication path /v1/shards\n'
                                   '\thandle @transparent_publication {\n\t\treverse_proxy 127.0.0.1:8094\n\t}\n'
                                   '\thandle /v1/status/* {', 1)

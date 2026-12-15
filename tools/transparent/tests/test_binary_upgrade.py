@@ -19,6 +19,7 @@ from fake_fleet import FakeFleet, sha256  # noqa: E402
 from wallet_pir_ops import contract  # noqa: E402
 from wallet_pir_ops.deploy import cli, descriptors  # noqa: E402
 from tools.transparent.lib import binary_upgrade  # noqa: E402
+from tools.transparent.lib.provider_assignment import assignment_digest  # noqa: E402
 
 OLD, NEW = b'pir-query-server v13', b'pir-query-server next'
 CTRL_OLD, CTRL_NEW = b'controller v13', b'controller next'
@@ -70,6 +71,15 @@ def ready(unit, map_sha256):
             'worker_assignment_sha256': canonical(['transparent-worker-assignment-v1', plan['schema'], plan['set'], entry]),
             'worker_id': entry['id'], 'role': entry['role'], 'replica_group': entry['replica_group'],
             'assigned_shards': len(entry['shards']), 'warm_runtimes': 4, 'target_runtimes': 4, 'prewarm_failed': 0}
+
+
+class AssignmentDigest(unittest.TestCase):
+    def test_assignment_hash_uses_native_field_order(self):
+        record = assignment(MAP)
+        reordered = json.loads(json.dumps(record, sort_keys=True))
+        self.assertEqual(assignment_digest(reordered), canonical(record))
+        reordered['workers'][0]['shards'] = []
+        self.assertNotEqual(assignment_digest(reordered), canonical(record))
 
 
 class Harness(unittest.TestCase):

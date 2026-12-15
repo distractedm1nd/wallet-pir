@@ -56,14 +56,10 @@ class PlannerTests(unittest.TestCase):
         self.assertTrue(fast.OPS <= set(result['helpers']))
         self.assertNotIn('check-ops-deploy', result['helpers'])
 
-    def test_transparent_schema_helpers_are_not_misclassified_as_parent_filters(self):
-        for path in ['tools/transparent/lib/activity_source_stage.py',
-                     'tools/transparent/tests/test_activity_schema_operation.py',
-                     'tools/transparent/scripts/transparent-activity-routing.py']:
-            result = fast.plan(self.packages, [path])
-            self.assertNotIn('check-ops-deploy', result['helpers'], path)
-            self.assertIn('check-ops-publication', result['helpers'], path)
-            self.assertEqual(result['packages'], [])
+    def test_transparent_publication_and_parent_checks(self):
+        result = fast.plan(self.packages, ['tools/transparent/tests/test_transparent_publication.py'])
+        self.assertIn('check-ops-publication', result['helpers'])
+        self.assertEqual(result['packages'], [])
         result = fast.plan(self.packages, ['tools/transparent/scripts/stage-transparent-parents.py'])
         self.assertEqual(set(result['helpers']), {'check-ops-contracts', 'check-ops-parents'})
 

@@ -614,7 +614,7 @@ class Upgrade:
         records the `assignment.json` it staged inside its publication directory;
         the ready identity must match that assignment's `provider` entry.
         """
-        from tools.transparent.lib import activity_schema_routing as routing
+        from tools.transparent.lib import provider_assignment
         target = next(t for t in self.workers if t.key == key)
         map_sha256 = document.get('map_sha256')
         try:
@@ -633,8 +633,8 @@ class Upgrade:
             assignment = json.loads(ex.read(target.host, active['assignment']) or 'null')
             problem_if(assignment['set']['map_sha256'] != map_sha256, '%s assignment names another map' % key, problems)
             entry = [w for w in assignment['workers'] if w['id'] == 'provider']
-            expected = {'assignment_sha256': routing.assignment_digest(assignment),
-                        'worker_assignment_sha256': routing.worker_assignment_digest(assignment, 'provider'),
+            expected = {'assignment_sha256': provider_assignment.assignment_digest(assignment),
+                        'worker_assignment_sha256': provider_assignment.worker_assignment_digest(assignment, 'provider'),
                         'role': entry[0]['role'], 'replica_group': entry[0]['replica_group'],
                         'assigned_shards': len(entry[0]['shards'])}
         except (TypeError, KeyError, IndexError, ValueError, AttributeError) as error:
