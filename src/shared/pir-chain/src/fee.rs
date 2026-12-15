@@ -42,18 +42,25 @@ pub(crate) fn transaction_fee(
     transaction: &Transaction,
     utxos: &HashMap<OutPoint, Utxo>,
 ) -> Result<Option<u64>, FeeError> {
-    if transaction
-        .inputs()
-        .iter()
-        .any(|input| matches!(input, Input::Coinbase { .. }))
-    {
+    if transaction.is_coinbase() {
         return Ok(None);
     }
-    let mut spent = HashSet::with_capacity(transaction.inputs().len());
-    for outpoint in transaction.inputs().iter().filter_map(Input::outpoint) {
+    let mut spent =
+        HashSet::with_capacity(transaction.inputs().len() + transaction.pq_inputs().len());
+    for outpoint in transaction
+        .inputs()
+        .iter()
+        .filter_map(Input::outpoint)
+        .chain(transaction.pq_inputs().iter().copied())
+    {
         if !spent.insert(outpoint) {
             return Err(FeeError::DuplicateInput(outpoint_label(&outpoint)));
         }
+    }
+    if let Some(fee) = transaction.v7_fee() {
+        return Ok(Some(fee));
+    }
+    for outpoint in transaction.inputs().iter().filter_map(Input::outpoint) {
         if !utxos.contains_key(&outpoint) {
             return Err(FeeError::MissingPrevout(outpoint_label(&outpoint)));
         }
@@ -64,10 +71,8 @@ pub(crate) fn transaction_fee(
 /// Whether publishing this transaction's fee needs spent-output values.
 #[cfg(any(test, all(feature = "enhance", feature = "rpc")))]
 pub(crate) fn needs_prevouts(transaction: &Transaction) -> bool {
-    !transaction
-        .inputs()
-        .iter()
-        .any(|input| matches!(input, Input::Coinbase { .. }))
+    !transaction.is_coinbase()
+        && transaction.v7_fee().is_none()
         && transaction
             .inputs()
             .iter()

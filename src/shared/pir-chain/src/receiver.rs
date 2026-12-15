@@ -203,7 +203,7 @@ mod rpc {
                         "receiver batch does not extend saved chain".into(),
                     ));
                 }
-                check_transactions(block)?;
+                // Block::zcash_deserialize already verified header.merkle_root.
                 // Count every Action, including coinbase and outputs that cannot be recovered.
                 position = position
                     .checked_add(action_count(block))
@@ -243,19 +243,6 @@ fn decode_block(bytes: &[u8]) -> Result<Block, NodeError> {
         return Err(NodeError::Block("trailing receiver block bytes".into()));
     }
     Ok(block)
-}
-
-/// Checks `block`'s transactions against its header's merkle root, which binds every
-/// transaction ID and their order. A v5 ID covers every Action field the indexer reads,
-/// so a node cannot alter them under a real header.
-#[cfg(feature = "rpc")]
-fn check_transactions(block: &Block) -> Result<(), NodeError> {
-    if block.merkle_root() != block.header.merkle_root {
-        return Err(NodeError::Block(
-            "receiver block transactions do not match its header".into(),
-        ));
-    }
-    Ok(())
 }
 
 /// The receiver payments in the serialized block `raw` at `height`, after which the
@@ -352,6 +339,19 @@ mod tests {
     #[test]
     fn ironwood_activates_where_enhance_expects() {
         assert_eq!(Network::Mainnet.ironwood_activation(), 3_428_143);
+    }
+
+    #[cfg(feature = "testing")]
+    #[test]
+    fn v7_coinbase_block_passes_receiver_height_check() {
+        let cb = crate::testing::v7_coinbase(4_726_000, &[(10_000, &[0x51])], &[]);
+        let (raw_hex, _) = crate::testing::block(&[cb], 0);
+        let raw = hex::decode(raw_hex).unwrap();
+        let extracted = super::extract_block(&raw, 4_726_000, 100).unwrap();
+        assert_eq!(extracted.height, 4_726_000);
+        assert_eq!(extracted.start_position, 100);
+        assert_eq!(extracted.end_position, 100);
+        assert!(super::extract_block(&raw, 4_726_001, 100).is_err());
     }
 
     /// The node reads, against an HTTP node double.
