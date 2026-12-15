@@ -78,7 +78,9 @@ pub fn tables_at(coverage: Coverage, paid: &[Paid], rows: u32, tree: Tree) -> Ta
 /// Distinct fixture geometries retained beside the eight prepared servers.
 const TABLE_ENTRIES: usize = 16;
 
-static TABLES: OnceLock<Mutex<Vec<([u8; 32], Tables)>>> = OnceLock::new();
+type TableCache = Vec<([u8; 32], Tables)>;
+
+static TABLES: OnceLock<Mutex<TableCache>> = OnceLock::new();
 
 fn build_tables(coverage: Coverage, paid: &[Paid], rows: u32, tree: Tree) -> Tables {
     let mut projection = Projection::new(initial_salt(&coverage.start_parent, 0));
