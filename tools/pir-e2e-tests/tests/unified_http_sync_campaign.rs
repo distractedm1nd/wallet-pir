@@ -21,7 +21,7 @@ use transparent_publisher::{
 };
 use transparent_shared::journal::{display_journal::implied_events, events::EventStore};
 use zakura_pir_protocol::transparent::{
-    events::{FeeState, ReceiveEvent, TransactionMetadata, TransparentEvent, Txid},
+    events::{FeeState, ReceiveEvent, SpendEvent, TransactionMetadata, TransparentEvent, Txid},
     filter::{BlockHash, LookupKey, ScriptBytes},
 };
 use zakura_pir_publisher::transparent::{
@@ -46,6 +46,16 @@ fn wallet() -> ScriptBytes {
     s.extend([0xaa; 20]);
     s.extend([0x88, 0xac]);
     ScriptBytes::new(s)
+}
+fn pq_key() -> LookupKey {
+    LookupKey::pq(0, 1, [0x55; 32])
+}
+fn wallet_keys() -> String {
+    format!(
+        "{},{}",
+        hex::encode(wallet().as_slice()),
+        hex::encode(pq_key().to_table_key().unwrap())
+    )
 }
 fn append(history: &Path, display: &Path, height: u64) {
     let mut h = EventStore::open(history, GENESIS, 0).unwrap();
@@ -77,6 +87,30 @@ fn append(history: &Path, display: &Path, height: u64) {
             event.output_index = 1;
         }
         events.push(other);
+    }
+    if height > 0 {
+        let TransparentEvent::Receive(mut output) = events[0].1 else {
+            unreachable!()
+        };
+        output.pq = true;
+        output.output_index = if height == 1 { 2 } else { 1 };
+        output.value = 20_000 + height;
+        events.push((pq_key(), TransparentEvent::Receive(output)));
+        if height > 1 {
+            events.push((
+                pq_key(),
+                TransparentEvent::Spend(SpendEvent {
+                    metadata: output.metadata,
+                    height: output.height,
+                    spending_txid: output.txid,
+                    transaction_index: 0,
+                    input_index: 0,
+                    spent_txid: Txid([height as u8 + 4; 32]),
+                    spent_output_index: if height == 2 { 2 } else { 1 },
+                    pq: true,
+                }),
+            ));
+        }
     }
     h.append_block(height, hash(height), &events).unwrap();
     h.commit().unwrap();
@@ -138,10 +172,14 @@ impl Process {
     async fn stop(&mut self) {
         if let Some(mut child) = self.child.take() {
             if let Some(pid) = child.id() {
-                let _ = tokio::process::Command::new("kill")
-                    .args(["-TERM", &pid.to_string()])
-                    .status()
-                    .await;
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    tokio::process::Command::new("kill")
+                        .kill_on_drop(true)
+                        .args(["-TERM", &pid.to_string()])
+                        .status(),
+                )
+                .await;
             }
             if tokio::time::timeout(Duration::from_secs(30), child.wait())
                 .await
@@ -199,10 +237,13 @@ async fn tls(
         .spawn()
         .unwrap();
     let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .await
-        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line),
+    )
+    .await
+    .expect("TLS listener startup timed out")
+    .unwrap();
     let port: u16 = line
         .trim()
         .parse()
@@ -298,8 +339,20 @@ fn provider(
 }
 impl Provider {
     async fn wait_through(&mut self, history: &str, display: &str, height: u64) {
-        wait_through(&mut self.process, history, "/v2/shards/init", height).await;
-        wait_through(&mut self.process, display, "/v2/txid/init", height).await;
+        wait_through(
+            &mut self.process,
+            history,
+            "/transparent/v1/shards/init",
+            height,
+        )
+        .await;
+        wait_through(
+            &mut self.process,
+            display,
+            "/transparent/v1/txid/init",
+            height,
+        )
+        .await;
     }
     /// Without a reachable publisher the host refuses to start: service
     /// discovery fails before any listener is bound, and the process exits.
@@ -325,7 +378,7 @@ async fn recovery(client: &Path, origin: &str, journal: &Path, ledger: &Ledger) 
     let result = tokio::time::timeout(
         Duration::from_secs(30),
         tokio::process::Command::new(client)
-            .args([origin, &hex::encode(wallet().as_slice()), "0"])
+            .args([origin, &wallet_keys(), "0"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
@@ -336,33 +389,55 @@ async fn recovery(client: &Path, origin: &str, journal: &Path, ledger: &Ledger) 
     .unwrap();
     assert!(
         result.status.success(),
-        "released client refused: {}",
+        "campaign client refused: {}",
         String::from_utf8_lossy(&result.stderr)
     );
     let recovered: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     let through = recovered["covered_through"].as_u64().unwrap();
     let source = EventStore::open_existing(journal).unwrap();
     let mut expected = Vec::new();
+    let mut spends = Vec::new();
     for height in 0..=through {
         for (key, event) in source.events_at(height).unwrap().unwrap() {
-            if let LookupKey::Legacy(script) = key {
-                if script == wallet() {
-                    if let TransparentEvent::Receive(e) = event {
-                        expected.push(serde_json::json!({"txid":e.txid.to_display_hex(),"index":e.output_index,"value":e.value,"script":hex::encode(script.as_slice()),"height":e.height,"coinbase":e.coinbase}));
-                    }
+            if key != LookupKey::Legacy(wallet()) && key != pq_key() {
+                continue;
+            }
+            let script = hex::encode(key.to_table_key().unwrap());
+            match event {
+                TransparentEvent::Receive(e) => expected.push(serde_json::json!({
+                    "txid":e.txid.to_display_hex(),"index":e.output_index,"value":e.value,
+                    "script":script,"height":e.height,"coinbase":e.coinbase
+                })),
+                TransparentEvent::Spend(e) => {
+                    let index = expected
+                        .iter()
+                        .position(|u| {
+                            u["txid"] == e.spent_txid.to_display_hex()
+                                && u["index"] == e.spent_output_index
+                                && u["script"] == script
+                        })
+                        .unwrap();
+                    let coin = expected.remove(index);
+                    spends.push(serde_json::json!({"spent_txid":e.spent_txid.to_display_hex(),
+                        "spent_index":e.spent_output_index,"spending_txid":e.spending_txid.to_display_hex(),
+                        "input_index":e.input_index,"height":e.height,"value":coin["value"],"script":script}));
                 }
             }
         }
     }
+    let mut actual_spends = recovered["spends"].as_array().unwrap().clone();
+    actual_spends.sort_by_key(|v| v.to_string());
+    spends.sort_by_key(|v| v.to_string());
+    assert_eq!(actual_spends, spends);
     let mut actual = recovered["utxos"].as_array().unwrap().clone();
     expected.sort_by_key(|v| v.to_string());
     actual.sort_by_key(|v| v.to_string());
     assert_eq!(
         actual, expected,
-        "released client ledger differs from committed journal events"
+        "campaign client ledger differs from committed journal events"
     );
     assert_eq!(recovered["unresolved"], 0);
-    assert_eq!(recovered["spends"].as_array().unwrap().len(), 0);
+    assert_eq!(spends.len(), through.saturating_sub(1) as usize);
     assert_eq!(
         recovered["history"].as_array().unwrap().len(),
         through as usize
@@ -377,28 +452,32 @@ async fn display_lookup(origin: &str, journal: &Path, height: u64, ledger: &Ledg
     assert!(transcript
         .iter()
         .any(|sent| sent.method == zakura_pir_client::transparent::txid_client::Method::Post));
-    let frozen = std::env::var_os("WALLET_PIR_FROZEN_CLIENT").unwrap();
-    let result = tokio::process::Command::new(frozen)
-        .args([
-            origin,
-            "--display",
-            &hex::encode(record.txid.0),
-            &height.to_string(),
-        ])
-        .kill_on_drop(true)
-        .output()
-        .await
-        .unwrap();
+    let client = std::env::var_os("WALLET_PIR_CAMPAIGN_CLIENT").unwrap();
+    let result = tokio::time::timeout(
+        Duration::from_secs(30),
+        tokio::process::Command::new(client)
+            .args([
+                origin,
+                "--display",
+                &hex::encode(record.txid.0),
+                &height.to_string(),
+            ])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("display client timed out")
+    .unwrap();
     assert!(
         result.status.success(),
-        "released display client refused: {}",
+        "campaign display client refused: {}",
         String::from_utf8_lossy(&result.stderr)
     );
     let original: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(
         original["entry_hex"],
         hex::encode(record.entry.encode().unwrap()),
-        "released client entry differs from committed journal source"
+        "campaign client entry differs from committed journal source"
     );
     ledger.record(
         "exact_display_lookup",
@@ -454,8 +533,8 @@ async fn unified_publisher_drives_independent_full_history_and_display_consumers
             through: None,
             record: None,
             source_sha: None,
-            directory_choice: publication::DirectoryChoice::Off,
-            range_profile: filter::RANGE_PROFILE.into(),
+            directory_choice: publication::DirectoryChoice::All,
+            range_profile: filter::RANGE_PROFILE_V2.name.into(),
         },
         &store,
         hash(0),
@@ -532,6 +611,8 @@ async fn unified_publisher_drives_independent_full_history_and_display_consumers
             "data_dir": history,
             "publication_root": out.join("history-publisher"),
             "initial_publication": history_bootstrap,
+            "range_profile": filter::RANGE_PROFILE_V2.name,
+            "directory_choice": publication::DirectoryChoice::All,
             "recent_from": 2,
             "recent_geometry": "decoupled-2k-8k",
             "archive_geometry": "decoupled-32k-32k",
@@ -552,31 +633,37 @@ async fn unified_publisher_drives_independent_full_history_and_display_consumers
     .unwrap();
     let cert = out.join("ca.pem");
     let key = out.join("key.pem");
-    assert!(std::process::Command::new("openssl")
-        .args([
-            "req",
-            "-x509",
-            "-newkey",
-            "rsa:2048",
-            "-nodes",
-            "-days",
-            "1",
-            "-subj",
-            "/CN=localhost",
-            "-addext",
-            "subjectAltName=DNS:localhost",
-            "-addext",
-            "basicConstraints=critical,CA:FALSE",
-            "-keyout"
-        ])
-        .arg(&key)
-        .arg("-out")
-        .arg(&cert)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .unwrap()
-        .success());
+    assert!(tokio::time::timeout(
+        Duration::from_secs(30),
+        tokio::process::Command::new("openssl")
+            .kill_on_drop(true)
+            .args([
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-days",
+                "1",
+                "-subj",
+                "/CN=localhost",
+                "-addext",
+                "subjectAltName=DNS:localhost",
+                "-addext",
+                "basicConstraints=critical,CA:FALSE",
+                "-keyout"
+            ])
+            .arg(&key)
+            .arg("-out")
+            .arg(&cert)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+    )
+    .await
+    .expect("openssl timed out")
+    .unwrap()
+    .success());
     let (history_origin, _history_tls) =
         tls("history", &history_listen, &management, &cert, &key, &out).await;
     let (display_origin, _display_tls) =
@@ -606,7 +693,7 @@ async fn unified_publisher_drives_independent_full_history_and_display_consumers
             )
         })
         .collect();
-    let frozen = PathBuf::from(std::env::var_os("WALLET_PIR_FROZEN_CLIENT").unwrap());
+    let client = PathBuf::from(std::env::var_os("WALLET_PIR_CAMPAIGN_CLIENT").unwrap());
     // Consumers start after the publisher finalized both products, with no prior worker registrations.
     let https = reqwest::Client::builder()
         .add_root_certificate(
@@ -648,25 +735,25 @@ async fn unified_publisher_drives_independent_full_history_and_display_consumers
             .await;
     }
     for i in [0, 2] {
-        recovery(&frozen, &origins[i], &history, &ledger).await;
+        recovery(&client, &origins[i], &history, &ledger).await;
         display_lookup(&origins[i + 1], &display, 1, &ledger).await;
         display_lookup(&origins[i + 1], &display, 8, &ledger).await;
     }
     providers[0].process.stop().await;
     for height in [9, 10] {
         publisher.stop().await;
-        recovery(&frozen, &origins[2], &history, &ledger).await;
+        recovery(&client, &origins[2], &history, &ledger).await;
         display_lookup(&origins[3], &display, 1, &ledger).await;
         append(&history, &display, height);
         tip.store(height, Ordering::Release);
         publisher.start();
         let deadline = Instant::now() + Duration::from_secs(300);
-        while json(&origins[2], "/v2/shards/init")
+        while json(&origins[2], "/transparent/v1/shards/init")
             .await
             .is_none_or(|s| s["covered_through"] != height)
         {
             publisher.assert_running();
-            recovery(&frozen, &origins[2], &history, &ledger).await;
+            recovery(&client, &origins[2], &history, &ledger).await;
             display_lookup(&origins[3], &display, 1, &ledger).await;
             assert!(
                 Instant::now() < deadline,
@@ -677,11 +764,11 @@ async fn unified_publisher_drives_independent_full_history_and_display_consumers
         wait_through(
             &mut providers[1].process,
             &origins[3],
-            "/v2/txid/init",
+            "/transparent/v1/txid/init",
             height,
         )
         .await;
-        recovery(&frozen, &origins[2], &history, &ledger).await;
+        recovery(&client, &origins[2], &history, &ledger).await;
         display_lookup(&origins[3], &display, height, &ledger).await;
         ledger.record("live_update", serde_json::json!({"height":height}));
     }
@@ -692,7 +779,7 @@ async fn unified_publisher_drives_independent_full_history_and_display_consumers
     no_builds(&origins, &out).await;
     publisher.stop().await;
     for i in [0, 2] {
-        recovery(&frozen, &origins[i], &history, &ledger).await;
+        recovery(&client, &origins[i], &history, &ledger).await;
         display_lookup(&origins[i + 1], &display, 10, &ledger).await;
     }
     providers[0].process.stop().await;
@@ -735,21 +822,43 @@ async fn unified_publisher_drives_independent_full_history_and_display_consumers
     no_builds(&origins, &out).await;
     canonical.store(false, Ordering::Release);
     let deadline = Instant::now() + Duration::from_secs(30);
+    // The wallet requests no error body for the map. Check the server's
+    // reason independently, then verify that the wallet rejects the map.
+    let probe = reqwest::Client::new();
     loop {
-        let error = tokio::process::Command::new(&frozen)
-            .args([origins[0].as_str(), &hex::encode(wallet().as_slice()), "0"])
-            .output()
+        let response = probe
+            .get(format!("{}/transparent/v1/filters/shards", origins[0]))
+            .timeout(deadline.saturating_duration_since(Instant::now()))
+            .send()
             .await
             .unwrap();
-        if !error.status.success() {
+        if response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+            let refusal = response.json::<serde_json::Value>().await.unwrap();
+            assert_eq!(refusal["error"], "publication invalidated by reorg");
             break;
         }
+        assert!(response.status().is_success(), "{}", response.status());
         assert!(
             Instant::now() < deadline,
             "confirmed noncanonical history still serves"
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    let error = tokio::time::timeout(
+        deadline.saturating_duration_since(Instant::now()),
+        tokio::process::Command::new(&client)
+            .args([origins[0].as_str(), &wallet_keys(), "0"])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("reorg check timed out")
+    .unwrap();
+    assert_eq!(error.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&error.stderr).trim(),
+        "transparent PIR service returned HTTP 503"
+    );
     ledger.record("noncanonical_refused", serde_json::json!({"height":10}));
     for provider in &mut providers {
         provider.process.stop().await;

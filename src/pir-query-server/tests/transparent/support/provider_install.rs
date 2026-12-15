@@ -332,6 +332,22 @@ async fn one_public_listener_serves_all_five_products() {
     })
     .await;
 }
+async fn check_campaign_wallet(origin: &str) {
+    let recovered = campaign_recovery(origin.into(), 1, FIRST).await;
+    // Source-event oracle, independent of native table generation.
+    assert_eq!(
+        recovered,
+        serde_json::json!({
+            "covered_through": FIRST+3, "matched_shards": [0,1], "utxos": [], "unresolved": 0,
+            "spends": [{"spent_txid":"01".repeat(32),"spent_index":0,
+                "spending_txid":"02".repeat(32),"input_index":0,"height":FIRST+2,
+                "value":123456,"script":hex::encode(script(1).as_slice())}],
+            "history":[{"txid":"01".repeat(32),"height":FIRST,"received":123456,"spent":0},
+                {"txid":"02".repeat(32),"height":FIRST+2,"received":0,"spent":123456}]
+        })
+    );
+}
+
 enum Case {
     Restart,
     Invalid,
@@ -736,22 +752,11 @@ async fn installation_case(case: Case) {
         assert_eq!(before["runtime_readiness"]["preparation"]["built"], 0);
         assert_eq!(before["active_coverage"][0]["local"], false);
         assert_eq!(before["active_coverage"][1]["local"], true);
-        if std::env::var_os("WALLET_PIR_FROZEN_CLIENT").is_some() {
-            let recovered = frozen(origin.clone(), 1, FIRST).await;
-            assert_eq!(
-                recovered,
-                serde_json::json!({
-                    "covered_through":FIRST+3,"matched_shards":[0,1],"utxos":[],"unresolved":0,
-                    "spends":[{"spent_txid":"01".repeat(32),"spent_index":0,
-                        "spending_txid":"02".repeat(32),"input_index":0,"height":FIRST+2,
-                        "value":123456,"script":hex::encode(script(1).as_slice())}],
-                    "history":[{"txid":"01".repeat(32),"height":FIRST,"received":123456,"spent":0},
-                        {"txid":"02".repeat(32),"height":FIRST+2,"received":0,"spent":123456}]
-                })
-            );
+        if std::env::var_os("WALLET_PIR_CAMPAIGN_CLIENT").is_some() {
+            check_campaign_wallet(&origin).await;
         } else {
-            // Ordinary CPU runs compare exact producer rows; explicit original
-            // client qualification compares the full independently derived ledger.
+            // Ordinary CPU runs compare exact producer rows; campaign
+            // qualification compares the full independently derived ledger.
             row_query(&origin, &set, 0).await;
             row_query(&origin, &set, 1).await;
         }
@@ -831,20 +836,8 @@ async fn independent_processes(
         );
         assert_eq!(observed["runtime_readiness"]["required"], true);
         assert_eq!(observed["runtime_readiness"]["preparation"]["built"], 0);
-        if std::env::var_os("WALLET_PIR_FROZEN_CLIENT").is_some() {
-            let recovered = frozen(endpoint.into(), 1, FIRST).await;
-            // Source-event oracle, independent of native table generation.
-            assert_eq!(
-                recovered,
-                serde_json::json!({
-                    "covered_through": FIRST+3, "matched_shards": [0,1], "utxos": [], "unresolved": 0,
-                    "spends": [{"spent_txid":"01".repeat(32),"spent_index":0,
-                        "spending_txid":"02".repeat(32),"input_index":0,"height":FIRST+2,
-                        "value":123456,"script":hex::encode(script(1).as_slice())}],
-                    "history":[{"txid":"01".repeat(32),"height":FIRST,"received":123456,"spent":0},
-                        {"txid":"02".repeat(32),"height":FIRST+2,"received":0,"spent":123456}]
-                })
-            );
+        if std::env::var_os("WALLET_PIR_CAMPAIGN_CLIENT").is_some() {
+            check_campaign_wallet(endpoint).await;
         } else {
             row_query(endpoint, set, 0).await;
             row_query(endpoint, set, 1).await;
@@ -877,10 +870,10 @@ async fn independent_processes(
         "one-at-a-time encrypted load spans peer restart"
     );
     first = restarted;
-    if std::env::var_os("WALLET_PIR_FROZEN_CLIENT").is_some() {
+    if std::env::var_os("WALLET_PIR_CAMPAIGN_CLIENT").is_some() {
         assert_eq!(
-            frozen(origin.into(), 1, FIRST).await,
-            frozen(second_origin.clone(), 1, FIRST).await,
+            campaign_recovery(origin.into(), 1, FIRST).await,
+            campaign_recovery(second_origin.clone(), 1, FIRST).await,
             "restarted provider recovers the same independently checked ledger"
         );
     }
@@ -1042,6 +1035,9 @@ async fn shared_listener(
     }
     row_query(&public_origin, set, 0).await;
     row_query(&public_origin, set, 1).await;
+    if std::env::var_os("WALLET_PIR_CAMPAIGN_CLIENT").is_some() {
+        check_campaign_wallet(&public_origin).await;
+    }
     for path in ["/v2/shards", "/transparent/v1/shards"] {
         let response = reqwest::get(format!("{public_origin}{path}"))
             .await

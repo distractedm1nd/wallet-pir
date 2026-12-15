@@ -93,11 +93,17 @@ fn main() -> Result<(), BoxError> {
 
     let checkpoint_path = dir.join("checkpoint.bin");
     let checkpoint = std::fs::read(&checkpoint_path).ok().and_then(|bytes| {
-        (bytes.len() == 16).then(|| (read_u64(&bytes[0..8]), read_u64(&bytes[8..16])))
+        (bytes.len() == 24).then(|| {
+            (
+                read_u64(&bytes[0..8]),
+                read_u64(&bytes[8..16]),
+                read_u64(&bytes[16..24]),
+            )
+        })
     });
     let events_len = file_len(&dir.join("events.bin"));
     let blocks_len = file_len(&dir.join("blocks.bin"));
-    let (committed_events, committed_blocks) = checkpoint.unwrap_or((0, 0));
+    let (committed_events, committed_blocks, _) = checkpoint.unwrap_or_default();
 
     let mut superseded: Vec<String> = std::fs::read_dir(dir)?
         .filter_map(Result::ok)
@@ -171,7 +177,8 @@ fn main() -> Result<(), BoxError> {
         "files": {
             "events_bin_bytes": events_len,
             "blocks_bin_bytes": blocks_len,
-            "checkpoint": checkpoint.map(|(events, blocks)| serde_json::json!({
+            "checkpoint": checkpoint.map(|(events, blocks, generation)| serde_json::json!({
+                "generation": generation,
                 "events_bytes": events,
                 "blocks_bytes": blocks,
             })),

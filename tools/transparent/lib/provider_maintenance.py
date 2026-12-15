@@ -21,7 +21,7 @@ from tools.transparent.lib import binary_upgrade
 
 SCHEMA = 'transparent-provider-maintenance/1'
 SERVICE = 'transparent-provider-maintenance'
-UNIT = 'transparent-v12-recent.service'
+UNIT = 'transparent-v13-recent.service'
 SHA = re.compile('[0-9a-f]{64}')
 
 
@@ -71,7 +71,7 @@ class Maintenance:
         self.inventory, self.state_dir, self.out = inventory, state_dir, out
         workers = descriptors.targets(services['transparent-history'], inventory)
         recent = [t for t in workers if t.key == request['worker'] and t.unit == UNIT]
-        archives = [t for t in workers if t.unit == 'transparent-v12-archive.service']
+        archives = [t for t in workers if t.unit == 'transparent-v13-archive.service']
         if len(recent) != 1 or len(archives) != 1:
             raise DeployError('maintenance requires the installed recent and archive worker pair')
         self.target, self.archive = recent[0], archives[0]

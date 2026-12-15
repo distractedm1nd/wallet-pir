@@ -16,6 +16,8 @@ use zakura_pir_protocol::transparent::filter as transparent_filter;
 use zakura_pir_publisher::transparent as transparent_shard;
 use zakura_pir_query_server::transparent::native as transparent_native;
 
+#[path = "common/fixtures.rs"]
+mod fixtures;
 #[path = "common/prepared.rs"]
 mod prepared;
 #[path = "common/runtime.rs"]
@@ -300,9 +302,9 @@ fn publish_profiled(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn publish_with_bad_row(
+fn publish_with_bad_row<K: Clone + Into<transparent_filter::LookupKey> + std::fmt::Debug>(
     dir: &Path,
-    per_shard: &[Vec<(ScriptBytes, TransparentEvent)>],
+    per_shard: &[Vec<(K, TransparentEvent)>],
     geometry_for: impl Fn(u64) -> &'static Geometry,
     tail_revision: u32,
     tail_supersedes: &str,
@@ -717,8 +719,9 @@ async fn run_sync_with_init(
 /// scripts happen to share a row, which is a fact about strangers' history and
 /// about the builder's placement. A server watching request counts could learn
 /// from it. The wallet must therefore fetch a row it already holds.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn scripts_sharing_a_row_still_cost_a_fetch_each() {
+    let _fixture = fixtures::acquire().await;
     let dir = tempfile::tempdir().unwrap();
     // Three events each: two inline, one paged, so all three are class 1 and
     // pack into one row together.
@@ -782,8 +785,9 @@ async fn scripts_sharing_a_row_still_cost_a_fetch_each() {
 /// count in the billions and are rejected by luck rather than by design; the
 /// reverse direction is not reliably rejected at all. So the schema is checked
 /// before any row is decoded, and this is that check.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_service_serving_another_schema_is_refused() {
+    let _fixture = fixtures::acquire().await;
     let dir = tempfile::tempdir().unwrap();
     let per_shard = chain();
     let map = publish(dir.path(), &per_shard);
@@ -840,8 +844,9 @@ async fn a_service_serving_another_schema_is_refused() {
 /// A wallet sends the 8-bit profile's 28-bit queries, the only width the
 /// history tables publish, and a 44-bit scheme a service advertises beside
 /// one (here a copy of the published scheme) changes nothing it sends.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_wallet_sends_the_published_28_bit_queries() {
+    let _fixture = fixtures::acquire().await;
     let dir = tempfile::tempdir().unwrap();
     let per_shard = chain();
     let map = publish(dir.path(), &per_shard);
@@ -878,8 +883,9 @@ async fn a_wallet_sends_the_published_28_bit_queries() {
     assert_eq!(plain.charges.queries(), advertised.charges.queries());
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_wallet_syncs_from_its_birthday_and_matches_an_independent_traversal() {
+    let _fixture = fixtures::acquire().await;
     let dir = tempfile::tempdir().unwrap();
     let per_shard = chain();
     let map = publish(dir.path(), &per_shard);
@@ -941,8 +947,9 @@ async fn a_wallet_syncs_from_its_birthday_and_matches_an_independent_traversal()
 
 /// Local outpoints must survive actual PIR, including a shared tail row and
 /// an inline pair. Sharing that row must not suppress the other script's query.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn compact_local_outpoints_and_shared_tails_recover_over_native_pir() {
+    let _fixture = fixtures::acquire().await;
     let mut events = Vec::new();
     for i in 0..50u64 {
         let received = txid(10_000 + i);
@@ -1056,8 +1063,9 @@ fn oversized_wallet() -> Vec<ScriptBytes> {
 /// The availability case, end to end. A shard with two page segments must
 /// reconstruct exactly the same ledger as a traversal of the same events, and
 /// must cost one published setup per segment rather than one per shard.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_shard_whose_pages_need_two_segments_syncs_exactly() {
+    let _fixture = fixtures::acquire().await;
     let dir = tempfile::tempdir().unwrap();
     let per_shard = oversized_chain();
     let map = publish(dir.path(), &per_shard);
@@ -1095,8 +1103,9 @@ async fn a_shard_whose_pages_need_two_segments_syncs_exactly() {
 /// Every segment must be accounted for before coverage moves. A wallet that
 /// accepted a short answer would advance over history it never retrieved and
 /// report a balance missing whatever the dropped segment held.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn coverage_does_not_advance_when_a_segment_is_missing() {
+    let _fixture = fixtures::acquire().await;
     let dir = tempfile::tempdir().unwrap();
     let per_shard = oversized_chain();
     let map = publish(dir.path(), &per_shard);
@@ -1197,8 +1206,9 @@ impl ShardTransport for AltersManifests {
 
 /// A manifest that does not digest to what the map names stops the sync
 /// before a single private request, and coverage stays where it was.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_wallet_refuses_a_manifest_that_does_not_digest_to_the_map() {
+    let _fixture = fixtures::acquire().await;
     let dir = tempfile::tempdir().unwrap();
     let per_shard = chain();
     let map = publish(dir.path(), &per_shard);
@@ -1277,8 +1287,9 @@ async fn a_wallet_refuses_a_manifest_that_does_not_digest_to_the_map() {
 /// Every matched shard's manifest is fetched and verified exactly once, and
 /// the manifests a sync reads agree with the map field by field: the genuine
 /// service passes the same checks the altered one fails.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_genuine_manifest_is_verified_once_per_matched_shard() {
+    let _fixture = fixtures::acquire().await;
     let dir = tempfile::tempdir().unwrap();
     let per_shard = chain();
     let map = publish(dir.path(), &per_shard);
@@ -1336,8 +1347,9 @@ impl ShardTransport for DropsTheLastSegment {
 /// A birthday inside the set skips earlier shards entirely, and the result must
 /// match a traversal that skips the same events — including the unresolved
 /// spend of an output received before the birthday.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_birthday_that_omits_a_receive_cannot_report_complete() {
+    let _fixture = fixtures::acquire().await;
     let dir = tempfile::tempdir().unwrap();
     let per_shard = chain();
     let map = publish(dir.path(), &per_shard);
@@ -1363,7 +1375,7 @@ async fn a_birthday_that_omits_a_receive_cannot_report_complete() {
             [script(1), script(2)]
                 .iter()
                 .map(|s| ScriptEntry {
-                    script: s.as_slice().to_vec(),
+                    script: s.as_slice().to_vec().try_into().unwrap(),
                     origin: ScriptOrigin::Derived,
                     required_from: birthday,
                 })
@@ -1416,8 +1428,9 @@ async fn a_birthday_that_omits_a_receive_cannot_report_complete() {
 /// An unused wallet checks every filter and retrieves nothing. This is the case
 /// the whole arrangement exists to make cheap, so it must not merely work — it
 /// must issue no private queries at all.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unused_wallet_pays_only_the_public_floor() {
+    let _fixture = fixtures::acquire().await;
     let dir = tempfile::tempdir().unwrap();
     let per_shard = chain();
     let map = publish(dir.path(), &per_shard);
@@ -1456,8 +1469,9 @@ async fn an_unused_wallet_pays_only_the_public_floor() {
 /// test uses. A wallet that read one tier at the other's row count would not
 /// error: `split_row` would land it on a real row of a real table, and it would
 /// recover a plausible, wrong history. That is the failure this is looking for.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_wallet_syncs_across_a_geometry_boundary_exactly() {
+    let _fixture = fixtures::acquire().await;
     let dir = tempfile::tempdir().unwrap();
     let per_shard = chain();
     // The first half is the archive tier, the second the recent one. The
@@ -1500,8 +1514,9 @@ async fn a_wallet_syncs_across_a_geometry_boundary_exactly() {
 /// The service declares one parameter set per geometry it holds, not one per
 /// shard. That sharing is the entire reason geometries are named from a closed
 /// registry, so it is asserted rather than assumed.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn init_declares_one_parameter_set_per_geometry() {
+    let _fixture = fixtures::acquire().await;
     let dir = tempfile::tempdir().unwrap();
     let per_shard = chain();
     publish_with(
@@ -1565,8 +1580,9 @@ async fn init_declares_one_parameter_set_per_geometry() {
 /// would pass out of `covered_through` unread, and the wallet would report a
 /// synchronised balance over history it never retrieved. There is no safe way
 /// to continue past a range that cannot be decoded.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_shard_naming_an_unknown_geometry_stops_the_sync() {
+    let _fixture = fixtures::acquire().await;
     let dir = tempfile::tempdir().unwrap();
     let per_shard = chain();
     let mut map = publish(dir.path(), &per_shard);
@@ -1668,21 +1684,24 @@ impl FilterSource for TwoSetFilters {
 /// leave that spend unresolved, and one that kept the abandoned attempt's
 /// results would miss the new event. Only re-deriving the tail over retained
 /// earlier history reproduces the traversal exactly.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_wallet_holding_a_replaced_tail_revision_recovers_by_refreshing_the_map() {
+    let _fixture = fixtures::acquire().await;
     replaced_tail_recovers(false, 1).await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_filter_replaced_after_the_map_was_read_refreshes_before_matching() {
+    let _fixture = fixtures::acquire().await;
     replaced_tail_recovers(true, 1).await;
 }
 
 /// The same recoveries with requests sent concurrently across shards: the
 /// withdrawn tail's refusal or mismatched filter reaches the walk in its place,
 /// and nothing read ahead survives the refresh.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_replaced_tail_recovers_with_concurrent_requests() {
+    let _fixture = fixtures::acquire().await;
     replaced_tail_recovers(false, 4).await;
     replaced_tail_recovers(true, 4).await;
 }
@@ -1898,15 +1917,17 @@ impl ShardTransport for OverloadedFor {
 /// The refusal says nothing about the map, so this must be recovered without
 /// refetching one: an overload that spent a map refresh would burn the budget
 /// that exists for a different problem.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_overloaded_service_is_retried_and_the_sync_still_reconstructs_exactly() {
+    let _fixture = fixtures::acquire().await;
     overloaded_then_recovers(1).await;
 }
 
 /// The same, with the refusals landing on batched queries: a refused batched
 /// query is made again by the walk, which backs off and retries as before.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_overload_during_concurrent_requests_is_retried_and_reconstructs_exactly() {
+    let _fixture = fixtures::acquire().await;
     overloaded_then_recovers(4).await;
 }
 
@@ -1968,13 +1989,15 @@ async fn overloaded_then_recovers(concurrency: usize) {
 
 /// A service that stays at its limit is reported as such, and coverage stops
 /// where it was rather than skipping the range it could not read.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unrelenting_overload_stops_the_sync_without_advancing_coverage() {
+    let _fixture = fixtures::acquire().await;
     unrelenting_overload_stops(1).await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unrelenting_overload_stops_a_concurrent_sync_too() {
+    let _fixture = fixtures::acquire().await;
     unrelenting_overload_stops(4).await;
 }
 
@@ -2041,8 +2064,9 @@ async fn unrelenting_overload_stops(concurrency: usize) {
 /// The service answers `/v1/ready` and an empty set with 503 too, and neither
 /// is fixed by waiting. Retrying those would spin against a condition that no
 /// backoff resolves, so only the flavour carrying `retry-after` is retryable.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_503_that_names_no_delay_is_not_retried() {
+    let _fixture = fixtures::acquire().await;
     let dir = tempfile::tempdir().unwrap();
     let per_shard = chain();
     let map = publish(dir.path(), &per_shard);
@@ -2110,18 +2134,21 @@ async fn a_503_that_names_no_delay_is_not_retried() {
 /// The outcome is a named refusal, not a completed sync: a wallet that reported
 /// coverage over the range it could not read would be claiming a balance it had
 /// not earned.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refresh_that_cannot_help_stops_the_sync_rather_than_looping() {
+    let _fixture = fixtures::acquire().await;
     unhelpful_refresh_stops(false, 1).await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_corrupt_filter_with_an_unchanged_map_is_never_accepted() {
+    let _fixture = fixtures::acquire().await;
     unhelpful_refresh_stops(true, 1).await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refresh_that_cannot_help_stops_a_concurrent_sync_too() {
+    let _fixture = fixtures::acquire().await;
     unhelpful_refresh_stops(false, 4).await;
     unhelpful_refresh_stops(true, 4).await;
 }
@@ -2268,8 +2295,9 @@ fn active_in(
 /// A published choice table costs one directory query per matched script
 /// instead of two, and changes nothing else: the same directory rows, the
 /// same page queries, and exactly the same ledger.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_choice_table_sends_one_directory_query_per_matched_script() {
+    let _fixture = fixtures::acquire().await;
     let per_shard = chain();
     let wallet = vec![script(1), script(2), script(3), script(999)];
 
@@ -2313,8 +2341,9 @@ async fn a_choice_table_sends_one_directory_query_per_matched_script() {
 
 /// With tables on sealed shards only, the tail keeps both candidate queries.
 /// The count per matched script stays fixed per shard either way.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_tail_without_a_table_keeps_two_directory_queries() {
+    let _fixture = fixtures::acquire().await;
     let per_shard = chain();
     let wallet = vec![script(1), script(2), script(3), script(999)];
     let dir = tempfile::tempdir().unwrap();
@@ -2341,8 +2370,9 @@ async fn a_tail_without_a_table_keeps_two_directory_queries() {
 
 /// One query per script, whichever scripts they are, including scripts that
 /// share a directory row.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_choice_table_costs_one_query_per_script_whatever_the_script() {
+    let _fixture = fixtures::acquire().await;
     let dir = tempfile::tempdir().unwrap();
     let mut events = Vec::new();
     for tag in 0..3u32 {
@@ -2603,8 +2633,9 @@ fn sorted(requests: &[(&'static str, String)]) -> Vec<(&'static str, String)> {
 /// same requests per stage and per shard revision, over publications with and
 /// without choice tables, across a geometry boundary, and for wallets matching
 /// one shard or several.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_requests_change_nothing_but_when_they_are_sent() {
+    let _fixture = fixtures::acquire().await;
     let per_shard = chain();
     let wallets: Vec<Vec<ScriptBytes>> = vec![
         vec![script(1), script(2), script(3), script(999)],
@@ -2709,8 +2740,9 @@ async fn concurrent_requests_change_nothing_but_when_they_are_sent() {
 /// handling: the refusal is waited out where the sequential walk would have
 /// met it. The ledger, transferred bytes and requests reaching the service
 /// match the sequential walk; the refused manifest adds one attempted check.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failed_batch_falls_back_to_the_sequential_walk() {
+    let _fixture = fixtures::acquire().await;
     let per_shard = chain();
     let dir = tempfile::tempdir().unwrap();
     let map = publish_choosing(dir.path(), &per_shard, |_| &DECOUPLED_2K_8K, 0, "", tabled);
@@ -2779,9 +2811,10 @@ async fn serve_delayed(dir: &Path, delay: std::time::Duration) -> String {
 ///
 /// `cargo test --release -p pir-query-server --features transparent-history --test wallet_sync
 /// concurrency_under_emulated_delay -- --ignored --nocapture`
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "timing indication, about a minute"]
 async fn concurrency_under_emulated_delay() {
+    let _fixture = fixtures::acquire().await;
     let per_shard = chain();
     let dir = tempfile::tempdir().unwrap();
     let map = publish_choosing(dir.path(), &per_shard, |_| &DECOUPLED_2K_8K, 0, "", tabled);
@@ -2820,8 +2853,9 @@ async fn concurrency_under_emulated_delay() {
 
 /// A set published under the lower-precision range profile syncs exactly, with
 /// the same private work as the original profile, and smaller filters.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_set_under_the_v2_range_profile_syncs_exactly_with_smaller_filters() {
+    let _fixture = fixtures::acquire().await;
     let per_shard = chain();
     let wallet = vec![script(1), script(2), script(3), script(999)];
 
@@ -2851,8 +2885,9 @@ async fn a_set_under_the_v2_range_profile_syncs_exactly_with_smaller_filters() {
 
 /// A map naming a range profile this build does not know stops the sync
 /// before any filter is matched.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unknown_range_profile_stops_the_sync_before_matching() {
+    let _fixture = fixtures::acquire().await;
     let per_shard = chain();
     let dir = tempfile::tempdir().unwrap();
     let mut map = publish(dir.path(), &per_shard);
@@ -3096,7 +3131,7 @@ async fn sync_recorded(
             wallet
                 .iter()
                 .map(|s| ScriptEntry {
-                    script: s.as_slice().to_vec(),
+                    script: s.as_slice().to_vec().try_into().unwrap(),
                     origin: ScriptOrigin::Derived,
                     required_from: FIRST,
                 })
@@ -3143,7 +3178,7 @@ fn transcript(log: &Log, map: &ShardMap) -> Vec<(String, usize)> {
 
 /// Directory queries the service saw for shard `shard_id`.
 fn directory_queries(log: &Log, shard_id: u64) -> usize {
-    let prefix = format!("/v2/shards/{shard_id}/");
+    let prefix = format!("/transparent/v1/shards/{shard_id}/");
     log.sent
         .iter()
         .filter(|(route, _)| route.starts_with(&prefix) && route.ends_with("/query/directory"))
@@ -3247,8 +3282,9 @@ async fn honest_and_corrupt(
 /// every route, table and body length in order, is what it sees from an
 /// honest sync, in which that entry's history is inline. Sequentially and
 /// with concurrent lookahead alike.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_corrupt_directory_row_fails_one_entry_and_the_sync_finishes() {
+    let _fixture = fixtures::acquire().await;
     use zakura_pir_client::transparent::engine::{
         Completion, FailedEntry, IncompleteReason, MemoryStore,
     };
@@ -3325,8 +3361,9 @@ async fn a_corrupt_directory_row_fails_one_entry_and_the_sync_finishes() {
 /// An entry whose row keeps failing is asked three times, one sync each, and
 /// then not again. The count is the store's and nothing resets it; the
 /// report keeps listing the entry.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_corrupt_entry_is_asked_three_times_then_held() {
+    let _fixture = fixtures::acquire().await;
     use zakura_pir_client::transparent::engine::{
         Completion, IncompleteReason, MemoryStore, WalletStore,
     };
@@ -3378,8 +3415,9 @@ async fn a_corrupt_entry_is_asked_three_times_then_held() {
 /// after depends on it, so the service sees exactly the honest transcript,
 /// route and body length in order, sequentially and at concurrency 4. The
 /// entry is counted, its walk stays owed, and the next sync asks again.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_corrupt_page_row_fails_one_walk_with_the_honest_transcript() {
+    let _fixture = fixtures::acquire().await;
     use zakura_pir_client::transparent::engine::{
         Completion, IncompleteReason, MemoryStore, WalletStore,
     };
@@ -3481,8 +3519,9 @@ fn chain_with_a_long_oldest_run() -> Vec<Vec<(ScriptBytes, TransparentEvent)>> {
 /// table, and no head after them, as the honest walk sends the fragments and
 /// stops. So the padded dummies cross the real HTTP transport and the service
 /// sees exactly the honest transcript, sequentially and at concurrency 4.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_bad_link_owes_dummies_and_keeps_the_honest_transcript() {
+    let _fixture = fixtures::acquire().await;
     use transparent_shard::{decode_page_row, encode_page_row, page_tag_salt, script_tag, RunLink};
     use zakura_pir_client::transparent::engine::{
         Completion, IncompleteReason, MemoryStore, WalletStore,
@@ -3597,8 +3636,9 @@ async fn a_bad_link_owes_dummies_and_keeps_the_honest_transcript() {
 /// failed entry included: the same queries in the same order, so the
 /// directory queries of the re-read do not show which row the wallet read.
 /// The failure is counted once.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_overload_after_a_failed_entry_retries_with_the_honest_transcript() {
+    let _fixture = fixtures::acquire().await;
     use zakura_pir_client::transparent::engine::{
         Completion, FailedEntry, IncompleteReason, MemoryStore, WalletStore,
     };
@@ -3616,13 +3656,14 @@ async fn an_overload_after_a_failed_entry_retries_with_the_honest_transcript() {
             .sent
             .iter()
             .position(|(route, _)| {
-                route.starts_with("/v2/shards/1/") && route.contains("/query/pages")
+                route.starts_with("/transparent/v1/shards/1/") && route.contains("/query/pages")
             })
             .expect("a page query");
         log.sent[refused + 1..]
             .iter()
             .filter(|(route, _)| {
-                route.starts_with("/v2/shards/1/") && route.ends_with("/query/directory")
+                route.starts_with("/transparent/v1/shards/1/")
+                    && route.ends_with("/query/directory")
             })
             .cloned()
             .collect()
@@ -3709,8 +3750,9 @@ async fn an_overload_after_a_failed_entry_retries_with_the_honest_transcript() {
 /// its request, not an entry: the read stops as it always has, nothing is
 /// counted, and a reply made under other parameters than the setup the
 /// wallet holds drops that setup, so the next sync fetches it again.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_reply_failing_its_binding_or_epoch_fails_the_request_not_an_entry() {
+    let _fixture = fixtures::acquire().await;
     use zakura_pir_client::transparent::engine::client::ClientError;
     use zakura_pir_client::transparent::engine::{MemoryStore, SetupKey, SyncError, WalletStore};
     let dir = tempfile::tempdir().unwrap();
@@ -3785,8 +3827,9 @@ async fn a_reply_failing_its_binding_or_epoch_fails_the_request_not_an_entry() {
 
 /// A manifest that does not verify still stops the sync: it is the same for
 /// every wallet, so refusing it reveals nothing about the wallet's rows.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_corrupt_manifest_still_stops_the_sync() {
+    let _fixture = fixtures::acquire().await;
     use zakura_pir_client::transparent::engine::{MemoryStore, WalletStore};
     let dir = tempfile::tempdir().unwrap();
     let per_shard = chain();
@@ -3813,8 +3856,9 @@ async fn a_corrupt_manifest_still_stops_the_sync() {
 }
 
 /// A malformed shard map still stops the sync before anything is read.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_malformed_shard_map_still_stops_the_sync() {
+    let _fixture = fixtures::acquire().await;
     use zakura_pir_client::transparent::engine::{MemoryStore, SyncError};
     let dir = tempfile::tempdir().unwrap();
     let per_shard = chain();
@@ -3884,8 +3928,9 @@ fn counter(
 /// from a prepared file and self-checked. Two page shards per directory
 /// shard, a history spanning pages, and a shard whose pages need two
 /// segments.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_wallet_syncs_exactly_from_prepared_runtimes_with_no_worker_build() {
+    let _fixture = fixtures::acquire().await;
     for (fixture, per_shard, wallet) in [
         (
             "four shards",
@@ -3926,8 +3971,9 @@ async fn a_wallet_syncs_exactly_from_prepared_runtimes_with_no_worker_build() {
 /// decodes to the row read straight from the segment file: populated rows,
 /// empty rows after them, the first and last rows, and the rows either side
 /// of a native block boundary, for every directory and page segment.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn prepared_and_built_runtimes_answer_identically_at_populated_empty_and_boundary_rows() {
+    let _fixture = fixtures::acquire().await;
     use base64::Engine as _;
     use transparent_shared::runtime::SharedParams;
     for per_shard in [chain(), oversized_chain()] {
@@ -4102,4 +4148,112 @@ fn a_prepared_runtime_one_row_off_is_refused_before_publication() {
         .expect("the forged runtime is refused")
         .to_string();
     assert!(refused.contains("differs from the segment"), "{refused}");
+}
+
+/// Exercise the same bytes as a PQ lookup key, a 34-byte legacy script and a
+/// 35-byte OP_RETURN script. Only the first two can contribute to the ledger.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mixed_keys_use_one_directory_query_each_and_read_both_page_shards() {
+    let _fixture = fixtures::acquire().await;
+    use transparent_filter::LookupKey;
+    use zakura_pir_client::transparent::engine::http::HttpFilterSource;
+    use zakura_pir_client::transparent::engine::{sync_keys, Anchor, StaticChain};
+
+    let pq = LookupKey::pq(0, 1, [0x41; 32]);
+    let legacy = LookupKey::legacy(pq.raw_bytes());
+    let excluded = LookupKey::legacy(pq.to_table_key().unwrap().into_owned());
+    let oversized = LookupKey::legacy(vec![0x51; 41]);
+    let keys = vec![legacy, pq, excluded, oversized];
+    let mut block_events = Vec::new();
+    for (index, key) in keys.iter().enumerate() {
+        let count = if index < 2 {
+            transparent_shard::INLINE_EVENTS + 3
+        } else {
+            1
+        };
+        for i in 0..count {
+            let height =
+                FIRST + 2 * u64::from(i) + index as u64 + if i + 1 == count { SPAN / 2 } else { 0 };
+            block_events.push((
+                key.clone(),
+                TransparentEvent::Receive(ReceiveEvent {
+                    metadata: None,
+                    height: height as u32,
+                    txid: txid(1000 * (1 + index as u64) + u64::from(i)),
+                    transaction_index: if i == 1 { 0 } else { index as u16 + 1 },
+                    output_index: 0,
+                    value: 100 + index as u64,
+                    coinbase: i == 1,
+                    pq: key.is_pq(),
+                }),
+            ));
+        }
+        if index < 2 {
+            block_events.push((
+                key.clone(),
+                TransparentEvent::Spend(SpendEvent {
+                    metadata: None,
+                    height: (FIRST + SPAN - 1) as u32,
+                    spending_txid: txid(5000 + index as u64),
+                    transaction_index: index as u16,
+                    input_index: 0,
+                    spent_txid: txid(1000 * (1 + index as u64)),
+                    spent_output_index: 0,
+                    pq: key.is_pq(),
+                }),
+            ));
+        }
+    }
+    let mut expected = Ledger::new();
+    let mut rows: Vec<_> = block_events
+        .iter()
+        .filter(|(k, _)| keys[..2].contains(k))
+        .map(|(k, e)| (k.to_table_key().unwrap().into_owned(), *e))
+        .collect();
+    expected.replay(&mut rows).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let map = publish_with_bad_row(
+        dir.path(),
+        &[block_events],
+        |_| &DECOUPLED_2K_8K,
+        0,
+        "",
+        tabled,
+        transparent_filter::RANGE_PROFILE,
+        &|_, _, _| None,
+    );
+    assert_eq!(map.shards[0].scripts, 2);
+    let base = serve(dir.path()).await;
+    let outcome = tokio::task::spawn_blocking(move || {
+        let options = HttpOptions::default();
+        let mut filters = HttpFilterSource::new(&base, &options).unwrap();
+        let mut transport = HttpShardTransport::new(&base, &options).unwrap();
+        let geometry = transport.geometry().unwrap();
+        let (raw, size) = filters.shard_map().unwrap();
+        assert_eq!(serde_json::from_slice::<ShardMap>(&raw).unwrap(), map);
+        sync_keys(
+            &map,
+            size,
+            &geometry,
+            &mut filters,
+            &mut transport,
+            &keys,
+            FIRST,
+            &StaticChain::from_map(&map),
+            &Anchor {
+                height: FIRST + SPAN - 1,
+                hash: hash_at(FIRST + SPAN - 1).to_display_hex(),
+            },
+        )
+        .unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(outcome.outside_coverage, vec![2, 3]);
+    assert_eq!(outcome.charges.directory.queries, 2);
+    assert_eq!(outcome.charges.pages.segments_opened, 2);
+    assert_eq!(outcome.ledger.spends().len(), 2);
+    assert_eq!(outcome.ledger.utxos().filter(|u| u.coinbase).count(), 2);
+    compare(&outcome.ledger, &expected);
 }

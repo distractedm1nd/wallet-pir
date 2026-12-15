@@ -27,6 +27,25 @@ use transparent_shared::journal::events::EventStore;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
+#[derive(Clone, Copy, clap::ValueEnum, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ChoicePolicy {
+    Off,
+    Sealed,
+    All,
+}
+
+impl ChoicePolicy {
+    fn matches(self, sealed: bool, built: Option<&str>, published: Option<&str>) -> bool {
+        let include = match self {
+            Self::Off => false,
+            Self::Sealed => sealed,
+            Self::All => true,
+        };
+        published == if include { built } else { None }
+    }
+}
+
 #[derive(Parser)]
 #[command(
     name = "shard-verify",
@@ -57,6 +76,9 @@ struct Cli {
     /// SHA-256 of `shards.json` as written.
     #[arg(long)]
     expect_map_sha256: Option<String>,
+    /// Directory choice policy for rebuilds. Defaults to the publication record or all.
+    #[arg(long, value_enum)]
+    expect_directory_choice: Option<ChoicePolicy>,
     /// The journal to rebuild sampled shards from.
     #[arg(long)]
     data_dir: Option<PathBuf>,
@@ -78,6 +100,7 @@ struct Cli {
 
 #[derive(Default)]
 struct Expectations {
+    directory_choice: Option<ChoicePolicy>,
     start: Option<u64>,
     through: Option<u64>,
     anchor_hash: Option<String>,
@@ -101,6 +124,11 @@ fn expectations(cli: &Cli) -> Result<Expectations, BoxError> {
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_string)
         };
+        expected.directory_choice = published
+            .get("directory_choice")
+            .or_else(|| record.get("directory_choice"))
+            .map(|v| serde_json::from_value(v.clone()))
+            .transpose()?;
         expected.start = u64_at("start_height");
         expected.through = u64_at("through");
         expected.anchor_hash = str_at("anchor_hash");
@@ -110,6 +138,7 @@ fn expectations(cli: &Cli) -> Result<Expectations, BoxError> {
         expected.map_sha256 = str_at("map_sha256");
     }
     // Explicit flags override the record.
+    expected.directory_choice = cli.expect_directory_choice.or(expected.directory_choice);
     expected.start = cli.expect_start.or(expected.start);
     expected.through = cli.expect_through.or(expected.through);
     expected.anchor_hash = cli.expect_anchor_hash.clone().or(expected.anchor_hash);
@@ -397,18 +426,33 @@ fn main() -> Result<(), BoxError> {
                     .iter()
                     .zip(&manifest.page_children)
                     .all(|(child, published)| child.describe(shard.geometry) == *published);
-            let ok = filter_ok && directory_ok && pages_ok;
+            let policy = expected.directory_choice.unwrap_or(ChoicePolicy::All);
+            let choice = built
+                .choice
+                .as_ref()
+                .map(transparent_shard::manifest::encode_directory_choice);
+            let choice_ok = policy.matches(
+                manifest.sealed,
+                choice.as_deref(),
+                manifest.directory_choice.as_deref(),
+            );
+            let excluded_ok = built.excluded_scripts == manifest.occupancy.excluded_scripts;
+            let salt_ok = built.tag_salt_counter == manifest.tag_salt_counter;
+            let ok = filter_ok && directory_ok && pages_ok && choice_ok && excluded_ok && salt_ok;
             check(
                 &format!("rebuild-{}", entry.shard_id),
                 ok,
                 format!(
-                    "{}-{} {} events, filter {}, directory {}, pages {}, {:.1}s",
+                    "{}-{} {} events, filter {}, directory {}, pages {}, directory_choice {}, excluded_scripts {}, tag_salt_counter {}, {:.1}s",
                     manifest.start_height,
                     manifest.end_height,
                     events,
                     if filter_ok { "same" } else { "DIFFERENT" },
                     if directory_ok { "same" } else { "DIFFERENT" },
                     if pages_ok { "same" } else { "DIFFERENT" },
+                    if choice_ok { "same" } else { "DIFFERENT" },
+                    if excluded_ok { "same" } else { "DIFFERENT" },
+                    if salt_ok { "same" } else { "DIFFERENT" },
                     started.elapsed().as_secs_f64()
                 ),
             );
@@ -419,6 +463,9 @@ fn main() -> Result<(), BoxError> {
                 "filter": filter_ok,
                 "directory": directory_ok,
                 "pages": pages_ok,
+                "directory_choice": choice_ok,
+                "excluded_scripts": excluded_ok,
+                "tag_salt_counter": salt_ok,
                 "seconds": started.elapsed().as_secs_f64(),
             }));
         }
@@ -465,4 +512,17 @@ fn finish(
     }
     eprintln!("every check passed");
     Ok(())
+}
+
+#[test]
+fn rebuild_checks_choice_presence_and_bytes_against_publication_policy() {
+    let table = Some("table");
+    assert!(!ChoicePolicy::All.matches(false, table, None));
+    assert!(!ChoicePolicy::All.matches(true, table, Some("other")));
+    assert!(ChoicePolicy::All.matches(false, table, table));
+    assert!(ChoicePolicy::All.matches(true, None, None));
+    assert!(!ChoicePolicy::Sealed.matches(true, table, None));
+    assert!(ChoicePolicy::Sealed.matches(false, table, None));
+    assert!(!ChoicePolicy::Off.matches(true, table, table));
+    assert!(ChoicePolicy::Off.matches(true, table, None));
 }

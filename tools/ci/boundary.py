@@ -53,6 +53,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import tempfile
 import sys
@@ -71,7 +72,7 @@ COMMON = {
     'zakura-orchard', 'zakura-orchard-legacy', 'zakura-pairing', 'zakura-pasta-curves',
     'zakura-primitives', 'zakura-proofs', 'zakura-protocol', 'zakura-reddsa',
     'zakura-reddsa-frost', 'zakura-redjubjub',
-    'zakura-sapling-crypto', 'zakura-sinsemilla', 'zakura-transparent', 'zakura-zip321',
+    'zakura-sapling-crypto', 'zakura-sinsemilla', 'zakura-transparent', 'zakura-zip321', 'zakura-zcash-script',
     'bellman', 'bls12_381', 'equihash', 'halo2_gadgets', 'halo2_legacy_pdqsort',
     'halo2_poseidon', 'halo2_proofs', 'jubjub', 'orchard', 'pairing', 'pasta_curves',
     'reddsa', 'redjubjub', 'sapling-crypto', 'sinsemilla', 'zcash_address', 'zcash_keys',
@@ -82,9 +83,12 @@ COMMON = {
 NODE = {
     'zakura-chain', 'zakura-consensus', 'zakura-header-chain', 'zakura-mmr-tree',
     'zakura-network', 'zakura-node-services', 'zakura-rpc', 'zakura-script',
-    'zakura-state', 'zakura-test',
+    'zakura-state', 'zakura-test', 'zakura-jsonl-trace', 'zakura-rt',
 }
 WALLET_LIBRARIES = 'github.com/zakura-core/wallet-libraries'
+WALLET_URL = f'https://{WALLET_LIBRARIES}.git'
+NODE_URL = 'https://github.com/zakura-core/zakura.git'
+COMMON_URL = 'https://github.com/zakura-core/common.git'
 # The chain reader and the only direct Common and node edges it may declare.
 CHAIN_READER = 'zakura-server-chain'
 CHAIN_READER_MANIFEST = 'src/shared/pir-chain/Cargo.toml'
@@ -230,7 +234,7 @@ CANONICAL = {
 WALLET_LIBRARY_PACKAGES = CANONICAL | {
     'zakura-client-backend', 'zakura-client-sqlite', 'zakura-near-intents',
     'zakura-one-time-ivk', 'zakura-pczt', 'zakura-pir-config', 'zakura-service-config',
-    'zakura-transaction-wire', 'zakura-wallet-lib',
+    'zakura-transaction-wire', 'zakura-wallet-lib', 'zakura-pq-keys',
 }
 
 
@@ -441,8 +445,9 @@ def violations(packages, allowed):
                 if (package['name'] == 'pir-e2e-tests'
                         and package['manifest'] == WALLET_TEST_MANIFEST
                         and package.get('publish') is False
-                        and dependency['kind'] == 'dev-dependencies'
-                        and name == 'zakura-transparent'):
+                        and ((dependency['kind'] == 'dev-dependencies' and name == 'zakura-transparent')
+                             or (dependency['kind'] == 'dependencies' and dependency.get('optional')
+                                 and name in {'zakura-protocol', 'zakura-primitives'}))):
                     continue
                 edge = f"{package['name']} -> {name}"
                 found.add(edge)
@@ -471,7 +476,9 @@ def violations(packages, allowed):
         for name in sorted(set(CHAIN_READER_EDGES) - reader_edges):
             problems.append(f'{CHAIN_READER} -> {name}: permitted reader edge no longer exists; '
                             'remove it from CHAIN_READER_EDGES')
-        if len(reader_revisions) > 1 or any(len(rev) != 40 for _, rev in reader_revisions):
+        if len(reader_revisions) > 1 or any(
+                url != NODE_URL or not re.fullmatch('[0-9a-f]{40}', rev)
+                for url, rev in reader_revisions):
             problems.append(f'{CHAIN_READER_MANIFEST}: node edges must share one exact Git revision')
     for edge in sorted(set(allowed) - found):
         problems.append(f'{edge}: allowlisted edge no longer exists; remove it from '
@@ -756,19 +763,58 @@ def standalone_metadata(names, features=None):
             ['cargo', 'metadata', '--offline', '--format-version', '1'], cwd=root))
 
 
+def source_violations(manifests, patches, locked):
+    """Check direct pins and every transitive copy in the workspace lockfile."""
+    problems = []
+    direct = [dep for package in manifests if not package.get('preserved')
+              for dep in package['dependencies']]
+    for source, table in patches.items():
+        if source != 'crates-io' and (source.removesuffix('.git') == COMMON_URL.removesuffix('.git')
+                                      or set(table) & (COMMON | NODE | WALLET_LIBRARY_PACKAGES)):
+            problems.append(f'unsupported source override in patch.{source}')
+    registry = patches.get('crates-io', {})
+    for package in sorted(CANONICAL - registry.keys()):
+        problems.append(f'missing wallet-libraries patch for {package}')
+    for url, family, required in [
+        (WALLET_URL, WALLET_LIBRARY_PACKAGES, CANONICAL | {'zakura-transaction-wire'}),
+        (NODE_URL, NODE, {'zakura-chain', 'zakura-state', 'zakura-test'}),
+    ]:
+        declarations = [dep for dep in direct if dep['name'] in family
+                        and (dep['git'] or dep.get('path') or dep['name'] not in registry)]
+        declarations.extend(spec for name, spec in registry.items() if spec.get('package', name) in family)
+        pins = {(spec.get('git'), spec.get('rev', '')) for spec in declarations}
+        if len(pins) != 1 or any(origin != url or not re.fullmatch('[0-9a-f]{40}', rev)
+                                 for origin, rev in pins):
+            problems.append(f'{url} requires one exact upstream revision')
+            continue
+        rev = next(iter(pins))[1]
+        expected = f'git+{url}?rev={rev}#{rev}'
+        found = set()
+        for package in locked:
+            if package['name'] in family:
+                found.add(package['name'])
+                if package.get('source') != expected:
+                    problems.append(f"{package['name']} must resolve from {expected}")
+        for name in sorted(required - found):
+            problems.append(f'{name} missing from workspace lockfile')
+    return problems
+
+
 def common_family_violations(packages, patches):
     """Reject stale Common releases and mixed sources, including unused lock entries.
 
     A root protocol patch selects a development family, which every Common patch and
     resolved package must use. Without one, every Common package must be the
-    published 7.0.0-rc.1 release. Either way, updating a direct dependency cannot leave an
+    published 7.0.0 release. Either way, updating a direct dependency cannot leave an
     older copy hidden behind a transitive or optional dependency.
     """
-    names = {name for name in COMMON if name.startswith('zakura-')}
+    names = COMMON
     patches = {name: patch for name, patch in patches.items() if name in names}
     selected = patches.get('zakura-protocol')
     problems = []
     if selected:
+        if selected.get('git') != COMMON_URL or not re.fullmatch('[0-9a-f]{40}', selected.get('rev', '')):
+            return ['Common development patches require one exact upstream revision']
         expected = f"git+{selected['git']}?rev={selected['rev']}#{selected['rev']}"
         for name, patch in patches.items():
             if patch.get('git') != selected['git'] or patch.get('rev') != selected['rev']:
@@ -780,8 +826,9 @@ def common_family_violations(packages, patches):
     for package in packages:
         if package['name'] not in names:
             continue
-        version_ok = (package['version'].split('.')[0] == '7' if selected
-                      else package['version'] == '7.0.0-rc.1')
+        release = '0.0.4' if package['name'] == 'zakura-zcash-script' else '7.0.0'
+        version_ok = package['name'].startswith('zakura-') and (
+            package['version'].split('-')[0] == release if selected else package['version'] == release)
         if not version_ok or package.get('source') != expected:
             problems.append(f"{package['name']} {package['version']}: Common must use the selected v7 family")
     return problems
@@ -800,13 +847,11 @@ def main(argv=None):
     problems = violations(packages, allowed) + manifest_violations()
     problems += serving_binary_violations(packages)
     problems += query_host_violations(packages)
-    patches = tomllib.loads((ROOT / 'Cargo.toml').read_text())['patch']['crates-io']
-    # The historical frozen-client fixture is an independent published client;
-    # this is the workspace used by the current services.
-    for name in ('Cargo.lock',):
-        packages = tomllib.loads((ROOT / name).read_text())['package']
-        problems += [f'{name}: {problem}'
-                     for problem in common_family_violations(packages, patches)]
+    overrides = tomllib.loads((ROOT / 'Cargo.toml').read_text())['patch']
+    patches = overrides['crates-io']
+    locked = tomllib.loads((ROOT / 'Cargo.lock').read_text())['package']
+    problems += source_violations(packages, overrides, locked)
+    problems += [f'Cargo.lock: {problem}' for problem in common_family_violations(locked, patches)]
     if args.resolved:
         metadata = json.loads(subprocess.check_output(
             ['cargo', 'metadata', '--locked', '--format-version', '1',

@@ -59,7 +59,7 @@ fn env() -> &'static Env {
             .enable_all()
             .build()
             .unwrap();
-        let world = rt.block_on(World::start());
+        let world = rt.block_on(World::start_cold());
         Env { rt, world }
     })
 }
@@ -725,7 +725,10 @@ fn misdirected_421_refused() {
     // The edge sends archive-tier paths to the archive owner, which refuses
     // the recent revision with 421.
     http.reroute = Some(Box::new(|path| {
-        path.replace("/v2/txid/recent/", "/v2/txid/archive/")
+        path.replace(
+            "/transparent/v1/txid/recent/",
+            "/transparent/v1/txid/archive/",
+        )
     }));
     let mut client = env.client();
     assert_eq!(
@@ -1003,8 +1006,9 @@ fn routes_match_whitelist_and_no_txid_in_path_or_body() {
         );
         assert_eq!(sent.method, route.method());
         assert_eq!(sent.template, route.template());
-        // Templates carry no ids: no digit outside the version prefix.
-        assert!(!sent.template["/v1".len()..].contains(|c: char| c.is_ascii_digit()));
+        // Only the version prefix may contain a digit.
+        let suffix = sent.template.strip_prefix("/transparent/v1/txid/").unwrap();
+        assert!(!suffix.contains(|c: char| c.is_ascii_digit()));
         for txid in &txids {
             let mut reversed = txid.0;
             reversed.reverse();
@@ -1273,7 +1277,7 @@ fn refresh_map_observes_a_new_publication() {
     let _serial = serial();
     let env = env();
     // A deployment of its own: this test publishes, the shared one never does.
-    let world = env.rt.block_on(World::start());
+    let world = env.rt.block_on(World::start_cold());
     let mut http = Http::new(&world.url);
     let mut client = env.client();
     let hex32 = |digest: [u8; 32]| hex::encode(digest);

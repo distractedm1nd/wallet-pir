@@ -93,6 +93,11 @@ jobs:
           out="$RUNNER_TEMP/pir-probe"
           mkdir -p "$out/fixtures"
           cp tools/deploy/pir-probe "$out/"
+          fixture=tools/deploy/probe/transparent-history.json
+          if ! test -f "$fixture" || ! jq -e '.schema == "transparent-shard-v13"' "$fixture" >/dev/null; then
+            echo "::error::Generate and validate the History probe from the first sealed mainnet v13 publication"
+            exit 1
+          fi
           cp tools/deploy/probe/*.json "$out/fixtures/"
           for bin in enhance-pir-cli pir-publisher quality-canary txid-quality-canary receiver-probe; do
             cp "$CARGO_TARGET_DIR/release-fast/$bin" "$out/"

@@ -102,8 +102,8 @@ class MaintenanceCli(unittest.TestCase):
         self.fleet = fixtures.ProviderHistoryUpgrade()
         self.fleet.setUp()
         self.addCleanup(self.fleet.tearDown)
-        self.unit = 'transparent-v12-recent.service'
-        self.key = 'worker@v12:' + self.unit
+        self.unit = 'transparent-v13-recent.service'
+        self.key = 'worker@v13:' + self.unit
         self.path = Path(self.fleet.dir.name) / 'maintenance.json'
         old_http = self.fleet.fake.http_get
         self.fleet.fake.http_get = lambda host, url, timeout=5: (
@@ -111,10 +111,10 @@ class MaintenanceCli(unittest.TestCase):
             if url == 'http://10.142.0.9:8193/v2/shards/init' else old_http(host, url, timeout))
 
     def request(self, action):
-        state = self.fleet.fake.probe_unit('v12', self.unit)
+        state = self.fleet.fake.probe_unit('v13', self.unit)
         request = {'schema': provider_maintenance.SCHEMA, 'git_sha': fixtures.GIT, 'worker': self.key, 'action': action,
                    'expected': {'unit_sha256': provider_maintenance.binary_upgrade.unit_digest(state),
-                                'config_sha256': self.fleet.fake.sha256('v12', fixtures.history_config(self.unit)),
+                                'config_sha256': self.fleet.fake.sha256('v13', fixtures.history_config(self.unit)),
                                 'binary_sha256': fixtures.sha256(fixtures.OLD), 'invocation_id': state['invocation_id']},
                    'retained_publications': []}
         self.path.write_text(json.dumps(request))
@@ -134,23 +134,23 @@ class MaintenanceCli(unittest.TestCase):
         return next(line.split(': ', 1)[1] for line in lines if line.startswith('plan_sha256: '))
 
     def test_quiesce_and_resume_only_touch_the_exact_recent_worker(self):
-        archive = self.fleet.fake.probe_unit('v12', 'transparent-v12-archive.service')
+        archive = self.fleet.fake.probe_unit('v13', 'transparent-v13-archive.service')
         self.request('quiesce')
         digest = self.plan_digest()
         code, lines = self.run_cli('deploy', '--expect-plan-sha256', digest)
         self.assertEqual(code, 0, lines)
-        self.assertEqual(self.fleet.fake.probe_unit('v12', self.unit)['main_pid'], 0)
+        self.assertEqual(self.fleet.fake.probe_unit('v13', self.unit)['main_pid'], 0)
         self.request('resume')
         code, lines = self.run_cli('deploy', '--expect-plan-sha256', self.plan_digest())
         self.assertEqual(code, 0, lines)
-        self.assertEqual(self.fleet.fake.probe_unit('v12', self.unit)['exe_sha256'], fixtures.sha256(fixtures.OLD))
-        self.assertEqual(self.fleet.fake.probe_unit('v12', 'transparent-v12-archive.service'), archive)
+        self.assertEqual(self.fleet.fake.probe_unit('v13', self.unit)['exe_sha256'], fixtures.sha256(fixtures.OLD))
+        self.assertEqual(self.fleet.fake.probe_unit('v13', 'transparent-v13-archive.service'), archive)
         self.fleet.publisher_untouched()
 
     def test_restart_after_plan_refuses_before_a_stop(self):
         self.request('quiesce')
         digest = self.plan_digest()
-        self.fleet.fake.systemctl('v12', 'restart', self.unit)
+        self.fleet.fake.systemctl('v13', 'restart', self.unit)
         before = list(self.fleet.fake.log)
         code, lines = self.run_cli('deploy', '--expect-plan-sha256', digest)
         self.assertEqual(code, 1, lines)
@@ -163,7 +163,7 @@ class MaintenanceCli(unittest.TestCase):
         self.assertTrue(any('stopped' in line for line in lines), lines)
 
     def test_collection_executes_only_the_reviewed_manifest_and_journals_the_result(self):
-        self.fleet.fake.systemctl('v12', 'stop', self.unit)
+        self.fleet.fake.systemctl('v13', 'stop', self.unit)
         self.request('collect')
         calls = []
         manifest = {'delete': ['staging-1-100'], 'reclaimable_bytes': 4096, 'retained': ['staging-2-100']}
@@ -176,12 +176,12 @@ class MaintenanceCli(unittest.TestCase):
         code, lines = self.run_cli('deploy', '--expect-plan-sha256', plan)
         self.assertEqual(code, 0, lines)
         self.assertEqual(calls[-1][-1], durable_digest(manifest))
-        self.assertEqual(self.fleet.fake.probe_unit('v12', self.unit)['main_pid'], 0)
+        self.assertEqual(self.fleet.fake.probe_unit('v13', self.unit)['main_pid'], 0)
         self.assertTrue(any('no rollback' in line for line in lines), lines)
 
     def test_an_unavailable_archive_refuses_quiescence_before_any_effect(self):
         self.request('quiesce')
-        self.fleet.fake.unhealthy.add(('v12', fixtures.sha256(fixtures.OLD)))
+        self.fleet.fake.unhealthy.add(('v13', fixtures.sha256(fixtures.OLD)))
         before = list(self.fleet.fake.log)
         code, lines = self.run_cli('preflight')
         self.assertEqual(code, 1, lines)

@@ -17,25 +17,7 @@ DESCRIPTORS = ROOT / 'tools/deploy/services.toml'
 USAGE = """\
 Fleet data operations over SSH that are not binary rollouts. Binary rollouts
 of every service use tools/deploy/pir-deploy, which runs tools/deploy/pirctl on
-each host. Transparent schema recipes run on the pinned coordinator under the
-production lock.
-
-  schema-plan --recipe FILE
-  schema-preflight --recipe FILE
-  schema-deploy --recipe FILE --expect-recipe-sha256 HASH
-  schema-status [--transaction ID]
-  schema-rollback [--transaction ID]
-      Journaled Transparent cutover phases, verified inputs and bounded rollback.
-      Recipes contain no credentials. Deployment requires the reviewed plan hash.
-
-  schema-source-{plan,preflight,stage,status} --source-sha REV --sha256 HASH
-      --archive FILE is required except for status. Bootstrap immutable reviewed
-      sources over SSH under the coordinator lock; this never activates services.
-
-  schema-publication-{plan,preflight,start,status} --source-sha REV
-      --release-result-sha256 HASH [--expect-plan-sha256 HASH]
-      Prepare the approved full v11 publication on the pinned coordinator.
-      Requires completed ingestion; preserves canonical service and all partial output.
+each host.
 
   txid-display-{plan,preflight,status,ingest-status} --request F --request-sha256 H
   txid-display-deploy --request F --request-sha256 H --expect-plan-sha256 H
@@ -271,7 +253,7 @@ def run(args, executor, out, package_layout, package_github, **options):
             out('error: ' + message)
     try:
         from ..bundle import check_installed
-        product_command = args.command.startswith(('schema-', 'txid-display-', 'transparent-binary-', 'transparent-alerts-',
+        product_command = args.command.startswith(('txid-display-', 'transparent-binary-', 'transparent-alerts-',
                                                    'transparent-load-repair-', 'transparent-provider-maintenance-',
                                                    'ops-package-', 'status-routing-',
                                                    'coordinator-edge-', 'cache-storage-', 'cache-volume-', 'cache-data-'))
@@ -293,7 +275,7 @@ def run(args, executor, out, package_layout, package_github, **options):
             from . import cache_storage
             out(json.dumps(cache_storage.dispatch(args, executor), sort_keys=True))
             return 0
-        if args.command.startswith(('schema-', 'txid-display-', 'transparent-binary-', 'transparent-alerts-',
+        if args.command.startswith(('txid-display-', 'transparent-binary-', 'transparent-alerts-',
                                      'transparent-load-repair-', 'transparent-provider-maintenance-')):
             if args.json:
                 raise DeployError('product recipes already provide their own JSON receipts; omit --json')
@@ -406,7 +388,7 @@ def run(args, executor, out, package_layout, package_github, **options):
         raise DeployError('unknown command %r' % args.command)
     except subprocess.TimeoutExpired:
         error_result('command timed out; reconcile the recorded transaction and inspect its private logs', 'unknown')
-        return 75 if args.command.startswith('schema-') else 1
+        return 1
     except (DeployError, RemoteError, LockHeld, descriptors.DescriptorError, OSError, ValueError) as error:
         error_result(str(error))
         return 1

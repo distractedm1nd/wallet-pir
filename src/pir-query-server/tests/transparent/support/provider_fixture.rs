@@ -339,9 +339,13 @@ pub(crate) fn terminal_prepared(
     )
     .unwrap()
 }
-pub(crate) async fn frozen_output(origin: String, tag: u32, birthday: u64) -> std::process::Output {
-    let binary = std::env::var("WALLET_PIR_FROZEN_CLIENT")
-        .expect("build the isolated frozen client and set WALLET_PIR_FROZEN_CLIENT");
+pub(crate) async fn campaign_output(
+    origin: String,
+    tag: u32,
+    birthday: u64,
+) -> std::process::Output {
+    let binary = std::env::var("WALLET_PIR_CAMPAIGN_CLIENT")
+        .expect("build the campaign client and set WALLET_PIR_CAMPAIGN_CLIENT");
     let script = hex::encode(script(tag).as_slice());
     tokio::process::Command::new(binary)
         .args([origin, script, birthday.to_string()])
@@ -349,11 +353,15 @@ pub(crate) async fn frozen_output(origin: String, tag: u32, birthday: u64) -> st
         .await
         .unwrap()
 }
-pub(crate) async fn frozen(origin: String, tag: u32, birthday: u64) -> serde_json::Value {
-    let output = frozen_output(origin, tag, birthday).await;
+pub(crate) async fn campaign_recovery(
+    origin: String,
+    tag: u32,
+    birthday: u64,
+) -> serde_json::Value {
+    let output = campaign_output(origin, tag, birthday).await;
     assert!(
         output.status.success(),
-        "frozen client: {}",
+        "campaign client: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     serde_json::from_slice(&output.stdout).unwrap()

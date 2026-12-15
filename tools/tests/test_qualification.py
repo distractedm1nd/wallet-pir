@@ -619,7 +619,7 @@ class UnifiedCampaignTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             binaries = dict.fromkeys(['pir-publisher', 'pir-query-server', campaign.TEST,
-                                     'transparent_provider_installation', 'frozen-provider-client'], root / 'binary')
+                                     'transparent_provider_installation', 'campaign-client'], root / 'binary')
             with patch.object(sys, 'argv', ['campaign', '--output', str(root)]), \
                  patch.object(campaign, 'build', return_value=binaries), \
                  patch.object(campaign, 'digest', return_value='f' * 64), \

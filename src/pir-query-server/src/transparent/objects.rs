@@ -109,10 +109,13 @@ fn collect_objects_inner(
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        let object = name.strip_suffix(".received.json").or_else(|| {
-            let (object, check) = name.split_once(".checked-")?;
-            publication::is_digest(check).then_some(object)
-        });
+        let object = name
+            .strip_suffix(".received.json")
+            .or_else(|| name.strip_suffix(".validation.json"))
+            .or_else(|| {
+                let (object, check) = name.split_once(".checked-")?;
+                publication::is_digest(check).then_some(object)
+            });
         if let Some(object) = object.filter(|digest| publication::is_digest(digest)) {
             let metadata = entry.path().symlink_metadata()?;
             if metadata.is_file() && !objects.join(object).try_exists()? {
@@ -220,7 +223,6 @@ fn link_object_locked(
         Err(e) => return Err(e.into()),
     }
     publication::record_received_file(target, artifact, object)?;
-    crate::transparent::validation::track_link(object, target)?;
     Ok(())
 }
 
@@ -231,6 +233,7 @@ fn link_object_locked(
 /// owns it, refuse this attempt so the next synchronization can retry safely.
 /// Existing copies are checked for size; recorded download identities cannot change.
 pub(crate) fn stage_object(
+    core: Option<&crate::transparent::validation::Core>,
     root: &std::path::Path,
     stage: &std::path::Path,
     checked: &ArtifactFile,
@@ -264,7 +267,10 @@ pub(crate) fn stage_object(
         .to_str()
         .ok_or("non-UTF8 artifact path")?;
     if components.len() == 1 {
-        return link_object_locked(object, &target, artifact, |a, b| std::fs::hard_link(a, b));
+        link_object_locked(object, &target, artifact, |a, b| std::fs::hard_link(a, b))?;
+        return Ok(crate::transparent::validation::track_link(
+            core, object, &target,
+        )?);
     }
     if !publication::is_digest(first) {
         return Err("revision directory must be a digest".into());
@@ -312,7 +318,7 @@ pub(crate) fn stage_object(
         Err(error) => return Err(error.into()),
     }
     publication::record_received_file(&source, artifact, object)?;
-    crate::transparent::validation::track_link(object, &source)?;
+    crate::transparent::validation::track_link(core, object, &source)?;
     let staged_revision = stage.join(first);
     match std::fs::symlink_metadata(&staged_revision) {
         Ok(metadata) => {
@@ -395,6 +401,7 @@ mod tests {
             .unwrap();
         lock.lock().unwrap();
         assert!(stage_object(
+            None,
             root.path(),
             &stage,
             &received(&object, &artifact),
@@ -404,6 +411,7 @@ mod tests {
         assert!(!stage.join(&artifact.path).exists());
         drop(lock);
         stage_object(
+            None,
             root.path(),
             &stage,
             &received(&object, &artifact),
@@ -488,6 +496,7 @@ mod tests {
         std::fs::create_dir(&first).unwrap();
         std::fs::create_dir(&second).unwrap();
         stage_object(
+            None,
             root.path(),
             &first,
             &received(&object, &artifact),
@@ -496,6 +505,7 @@ mod tests {
         .unwrap();
         let before = std::fs::metadata(first.join(&artifact.path)).unwrap();
         stage_object(
+            None,
             root.path(),
             &second,
             &received(&object, &artifact),
@@ -583,6 +593,7 @@ mod tests {
         std::fs::create_dir(&stage).unwrap();
         std::os::unix::fs::symlink(outside.path(), root.path().join(".sources")).unwrap();
         assert!(stage_object(
+            None,
             root.path(),
             &stage,
             &received(&object, &artifact),
@@ -599,6 +610,7 @@ mod tests {
         let stage = root.path().join("staging-first");
         std::fs::create_dir(&stage).unwrap();
         stage_object(
+            None,
             root.path(),
             &stage,
             &received(&object, &artifact),
@@ -612,6 +624,7 @@ mod tests {
         permissions.set_readonly(true);
         std::fs::set_permissions(&source, permissions).unwrap();
         assert!(stage_object(
+            None,
             root.path(),
             &stage,
             &received(&object, &artifact),
@@ -629,6 +642,7 @@ mod tests {
         std::fs::create_dir(&first).unwrap();
         std::fs::create_dir(&next).unwrap();
         stage_object(
+            None,
             root.path(),
             &first,
             &received(&object, &artifact),
@@ -650,6 +664,7 @@ mod tests {
         };
         for _ in 0..2 {
             assert!(stage_object(
+                None,
                 root.path(),
                 &next,
                 &received(&replacement, &conflicting),
@@ -660,7 +675,14 @@ mod tests {
             assert_eq!(std::fs::read(&source).unwrap(), b"checked rows");
             assert!(!next.join(&artifact.path).exists());
         }
-        stage_object(root.path(), &next, &received(&object, &artifact), &artifact).unwrap();
+        stage_object(
+            None,
+            root.path(),
+            &next,
+            &received(&object, &artifact),
+            &artifact,
+        )
+        .unwrap();
         publication::verify_file(&next.join(&artifact.path), &artifact).unwrap();
     }
 
@@ -678,6 +700,7 @@ mod tests {
             std::fs::metadata(&source).unwrap().ino()
         );
         stage_object(
+            None,
             root.path(),
             &stage,
             &received(&object, &artifact),
@@ -686,6 +709,7 @@ mod tests {
         .unwrap();
         publication::verify_file(&stage.join(&artifact.path), &artifact).unwrap();
         stage_object(
+            None,
             root.path(),
             &stage,
             &received(&object, &artifact),
@@ -706,6 +730,11 @@ fn collection_removes_only_orphaned_object_receipts_and_check_markers() {
     let map = root.path().join("shards.json");
     std::fs::hard_link(objects.join(&kept), &map).unwrap();
     for digest in [&old, &kept] {
+        std::fs::write(
+            objects.join(format!("{digest}.validation.json")),
+            b"validation",
+        )
+        .unwrap();
         std::fs::write(objects.join(format!("{digest}.received.json")), b"receipt").unwrap();
         std::fs::write(
             objects.join(format!("{digest}.checked-{}", "c".repeat(64))),
@@ -715,6 +744,8 @@ fn collection_removes_only_orphaned_object_receipts_and_check_markers() {
     }
     std::fs::write(objects.join(format!("{old}.operator-note")), b"foreign").unwrap();
     collect_objects(root.path(), &map).unwrap();
+    assert!(!objects.join(format!("{old}.validation.json")).exists());
+    assert!(objects.join(format!("{kept}.validation.json")).is_file());
     assert!(!objects.join(format!("{old}.received.json")).exists());
     assert!(!objects
         .join(format!("{old}.checked-{}", "c".repeat(64)))

@@ -9,6 +9,8 @@ use std::{
     path::PathBuf,
 };
 use transparent_shared::journal::events::EventStore;
+use transparent_tools::sample_key;
+use zakura_pir_protocol::transparent::filter::LookupKey;
 #[derive(Parser)]
 struct Cli {
     #[arg(long)]
@@ -38,24 +40,18 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     {
         return Err("journal anchor mismatch".into());
     }
-    let scripts: HashSet<Vec<u8>> = sample["clients"]
+    let scripts: HashSet<LookupKey> = sample["clients"]
         .as_array()
         .ok_or("clients missing")?
         .iter()
         .flat_map(|c| c["scripts"].as_array().unwrap())
-        .map(|s| hex::decode(s.as_str().unwrap()))
+        .map(|s| sample_key(s.as_str().unwrap()))
         .collect::<Result<_, _>>()?;
-    let mut events: HashMap<Vec<u8>, Vec<transparent_events::TransparentEvent>> = HashMap::new();
+    let mut events: HashMap<LookupKey, Vec<transparent_events::TransparentEvent>> = HashMap::new();
     for height in 0..=anchor {
         for (key, event) in store.events_at(height)?.ok_or("journal gap")? {
-            let Some(table_key) = key.to_table_key() else {
-                continue;
-            };
-            if scripts.contains(table_key.as_ref()) {
-                events
-                    .entry(table_key.into_owned())
-                    .or_default()
-                    .push(event);
+            if scripts.contains(&key) {
+                events.entry(key).or_default().push(event);
             }
         }
         if height % 100_000 == 0 {
@@ -65,7 +61,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     for client in sample["clients"].as_array_mut().unwrap() {
         let mut owned = Vec::new();
         for script in client["scripts"].as_array().unwrap() {
-            if let Some(e) = events.get(&hex::decode(script.as_str().unwrap())?) {
+            if let Some(e) = events.get(&sample_key(script.as_str().unwrap())?) {
                 owned.extend_from_slice(e);
             }
         }

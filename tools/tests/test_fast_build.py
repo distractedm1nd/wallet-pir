@@ -475,7 +475,7 @@ class FastBuildTests(unittest.TestCase):
         self.assertNotIn('--bins', stable)
         self.assertEqual(bins, [
             'enhance-pir-load-test',
-            'hierarchical-filter-eval', 'journal-convert-v1', 'pir-monitor', 'rate-query',
+            'hierarchical-filter-eval', 'pir-monitor', 'rate-query',
             'txid-quality-canary', 'txid-rate'])
         self.assertEqual(hint_bins, [])
         # History and detail stay on the stable command. The reader targets stay

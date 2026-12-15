@@ -54,12 +54,12 @@ pub fn build(
                 events
                     .iter()
                     .filter(|(_, event)| u64::from(event.height()) == height)
+                    .filter(|(script, _)| script.is_filter_element())
                     .map(|(script, event)| {
-                        let key = transparent_filter::LookupKey::from_table_key(script.as_slice())
-                            .unwrap_or_else(|| {
-                                transparent_filter::LookupKey::Legacy(script.clone())
-                            });
-                        (key, *event)
+                        (
+                            transparent_filter::LookupKey::Legacy(script.clone()),
+                            *event,
+                        )
                     })
                     .collect(),
             )

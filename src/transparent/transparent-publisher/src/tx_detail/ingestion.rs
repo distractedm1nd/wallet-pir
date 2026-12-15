@@ -263,7 +263,7 @@ mod tests {
             blocks.extend_from_slice(&(events.len() as u64).to_le_bytes());
             blocks.extend_from_slice(&1u64.to_le_bytes());
             events.push(0u8);
-            events.extend_from_slice(&(script.len() as u16).to_le_bytes());
+            events.extend_from_slice(&(script.len() as u32).to_le_bytes());
             events.extend_from_slice(&script);
             events.extend_from_slice(&(raw.len() as u16).to_le_bytes());
             events.extend_from_slice(&raw);
@@ -272,7 +272,7 @@ mod tests {
         std::fs::write(dir.join("meta.json"), meta).unwrap();
         std::fs::write(dir.join("events.bin"), &events).unwrap();
         std::fs::write(dir.join("blocks.bin"), &blocks).unwrap();
-        let checkpoint = [events.len() as u64, blocks.len() as u64]
+        let checkpoint = [events.len() as u64, blocks.len() as u64, 1]
             .into_iter()
             .flat_map(u64::to_le_bytes)
             .collect::<Vec<_>>();

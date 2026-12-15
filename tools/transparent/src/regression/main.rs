@@ -286,7 +286,7 @@ fn run_case(a: &Args, f: &Fixture, case: &Case, stages: &mut Vec<Value>) -> Resu
         .iter()
         .map(|script| {
             Ok(ScriptEntry {
-                script: hex::decode(script)?,
+                script: transparent_tools::wallet_key(script)?,
                 origin: ScriptOrigin::Derived,
                 required_from: case.required_from,
             })

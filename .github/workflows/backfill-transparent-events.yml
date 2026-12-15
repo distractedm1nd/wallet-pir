@@ -30,7 +30,7 @@ on:
       start_height:
         description: First height to index
         required: false
-        default: "3428143"
+        default: "0"
         type: string
       cache_outputs:
         description: >-
@@ -145,8 +145,8 @@ on:
         type: boolean
       geometry:
         description: >-
-          Census only. Registry geometry to score against: recent-8k, recent-4k,
-          archive-32k or archive-wide. Blank scores the default. The seal
+          Census only. Select decoupled-2k-8k
+          or decoupled-32k-32k. Blank scores the default. The seal
           thresholds and the script sweep are derived from it, so this is the
           input that decides which table the run is actually about.
         required: false
@@ -212,9 +212,9 @@ concurrency:
 
 env:
   UNIT: transparent-event-ingest
-  DATA_DIR: /srv/zakura/transparent-event-data-v2
+  DATA_DIR: /srv/transparent-activity/full-v4/journal
   BIN: /opt/wallet-pir-tools/releases/${{ github.sha }}/pir-publisher
-  SHARD_DIR: /srv/zakura/transparent-shards
+  SHARD_DIR: /srv/transparent-activity/full-v13/backfill-shards
 
 jobs:
   backfill:
@@ -440,6 +440,7 @@ jobs:
           # rewrites and a changed byte is a hard error.
           sudo "${NICE[@]}" ./target/release/pir-publisher publish-history \
             --data-dir "${DATA_DIR_INPUT:-$DATA_DIR}" \
+            --range-profile zcash-transparent-range-v2 --directory-choice all \
             --output "$OUT" \
             --zakura-cookie /root/.cache/zakura/.cookie 2>&1 | tee publish.txt
           echo

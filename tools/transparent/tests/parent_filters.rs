@@ -98,7 +98,7 @@ async fn recover_at(
         let mut provider = StaticScripts(
             tags.into_iter()
                 .map(|tag| ScriptEntry {
-                    script: script(tag).as_slice().to_vec(),
+                    script: script(tag).as_slice().to_vec().try_into().unwrap(),
                     required_from: FIRST,
                     origin: zakura_pir_client::transparent::engine::store::ScriptOrigin::Derived,
                 })
@@ -170,7 +170,7 @@ async fn parent_negatives_restart_import_and_corrupt_fallback_recover_exactly() 
             .flat_map(|c| {
                 all[c.shard_id as usize]
                     .iter()
-                    .map(|(s, _)| s.as_slice().to_vec())
+                    .map(|(s, _)| s.clone().into())
             })
             .collect();
         let mut parent = Parent {

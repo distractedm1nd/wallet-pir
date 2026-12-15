@@ -25,9 +25,9 @@ LIMITS = (DROP_INS + '50-limits.conf', '[Service]\nMemoryMax=2G\nTimeoutStopSec=
 OVERLAY = (DROP_INS + 'z' * 32 + '-publisher.conf',
            '[Service]\nExecStart=\nExecStart=/usr/bin/python3 -B %s %s\nReadOnlyPaths=/srv/transparent-activity/ops\n'
            % (OLD_SCRIPT, ARGS))
-WORKERS = {'transparent-pir-v12-archive': 'transparent-v12-archive.service',
-           'transparent-pir-v12-recent': 'transparent-v12-recent.service'}
-SERVER = b'pir-query-server v12'
+WORKERS = {'transparent-pir-v13-archive': 'transparent-v13-archive.service',
+           'transparent-pir-v13-recent': 'transparent-v13-recent.service'}
+SERVER = b'pir-query-server v13'
 NEW = hashlib.sha256(m.SOURCE.read_bytes()).hexdigest()
 
 
@@ -38,7 +38,7 @@ class LoadRepair(unittest.TestCase):
         self.state, self.request = root / 'state', root / 'request.json'
         self.fake = FakeFleet()
         for unit in WORKERS.values():
-            self.fake.install('v12', unit, '[Service]\nExecStart=/usr/local/bin/pir-query-server\n',
+            self.fake.install('v13', unit, '[Service]\nExecStart=/usr/local/bin/pir-query-server\n',
                               files={'/usr/local/bin/pir-query-server': SERVER})
         self.files = {'/usr/bin/python3': b'python', OLD_SCRIPT: b'old checker',
                       m.LOAD_ROOT + '/pins.json': json.dumps({i: sha256(SERVER) for i in WORKERS}),
@@ -56,7 +56,7 @@ class LoadRepair(unittest.TestCase):
         self.fake.observer = observer
         self.inventory = root / 'inventory.json'
         self.inventory.write_text(json.dumps({'lock': {'type': 'remote', 'host': 'coordinator'}, 'ssh': {'mode': 'config'},
-                                              'hosts': {'v12': {}, 'coordinator': {}}, 'services': {}}))
+                                              'hosts': {'v13': {}, 'coordinator': {}}, 'services': {}}))
         self.write_request()
 
     def tearDown(self):
@@ -70,7 +70,7 @@ class LoadRepair(unittest.TestCase):
                    'script': {'git_sha': '1' * 40, 'sha256': NEW},
                    'load': {'pins_sha256': sha256(self.files[m.LOAD_ROOT + '/pins.json'].encode()),
                             'rate_query_sha256': sha256(b'rate-query'), 'fixture_sha256': sha256(b'{}')},
-                   'workers': {i: {'host': 'v12', 'unit': u} for i, u in WORKERS.items()},
+                   'workers': {i: {'host': 'v13', 'unit': u} for i, u in WORKERS.items()},
                    'exact_check': {'host': 'coordinator', 'argv': ['/usr/local/bin/transparent-exact-probe'], 'timeout': 600}}
         change(request)
         self.request.write_bytes(json.dumps(request).encode())
@@ -207,12 +207,12 @@ class LoadRepair(unittest.TestCase):
         code, lines = self.run_cli('deploy', '--expect-plan-sha256', sha)
         self.assertTrue(any('critical latch' in line for line in lines), lines)
         self.fake.host('coordinator').files.pop(m.LOAD_ROOT + '/latched.json')
-        self.fake.put('v12', '/usr/local/bin/pir-query-server', b'other')
-        self.fake.systemctl('v12', 'restart', WORKERS['transparent-pir-v12-recent'])
+        self.fake.put('v13', '/usr/local/bin/pir-query-server', b'other')
+        self.fake.systemctl('v13', 'restart', WORKERS['transparent-pir-v13-recent'])
         code, lines = self.run_cli('deploy', '--expect-plan-sha256', sha)
         self.assertTrue(any('the load pins' in line for line in lines), lines)
-        self.fake.put('v12', '/usr/local/bin/pir-query-server', SERVER)
-        self.fake.systemctl('v12', 'restart', WORKERS['transparent-pir-v12-recent'])
+        self.fake.put('v13', '/usr/local/bin/pir-query-server', SERVER)
+        self.fake.systemctl('v13', 'restart', WORKERS['transparent-pir-v13-recent'])
         code, lines = self.run_cli('deploy', '--expect-plan-sha256', '0' * 64)
         self.assertTrue(any('--expect-plan-sha256' in line for line in lines), lines)
         self.assertEqual([e for e in self.fake.log if e[0] == 'coordinator'], [])

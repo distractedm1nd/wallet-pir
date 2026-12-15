@@ -73,6 +73,7 @@ pub enum AdmissionError {
 
 /// The bounds, shared by every request.
 pub struct Admission {
+    pub(crate) validation: Arc<crate::transparent::validation::Core>,
     waiters: Arc<Semaphore>,
     /// Every waiting place, fixed at construction: [`Admission::drained`]
     /// waits for all of them, not for those free when it is called.
@@ -167,6 +168,7 @@ impl Admission {
         Metrics::set(&metrics.query_slots, config.query_slots.max(1) as u64);
         let places = config.query_slots.max(1) + config.max_waiters;
         Self {
+            validation: crate::transparent::validation::new_core(),
             waiters: Arc::new(Semaphore::new(places)),
             places: u32::try_from(places).expect("waiting places fit in u32"),
             body: Arc::new(Semaphore::new(
@@ -190,6 +192,7 @@ impl Admission {
         let total = self.config.max_body_bytes / BODY_UNIT;
         let reserved = local_body_bytes.div_ceil(BODY_UNIT);
         Self {
+            validation: self.validation.clone(),
             waiters: Arc::new(Semaphore::new(1)),
             places: 1,
             body: self.body.clone(),
@@ -251,7 +254,7 @@ impl Admission {
         Metrics::add(&self.metrics.query_queue_depth, 1);
         Metrics::add(&self.metrics.body_bytes_in_flight, body_bytes);
         Ok(Pending {
-            _validation: crate::transparent::validation::query_activity(),
+            _validation: crate::transparent::validation::activity(self.validation.clone()),
             _waiter: waiter,
             _body: body,
             body_bytes,

@@ -22,7 +22,7 @@ on:
       data_dir:
         description: The event journal to publish from
         required: true
-        default: /srv/zakura/transparent-event-data-v2
+        default: /srv/transparent-activity/full-v4/journal
         type: string
       output_dir:
         description: >-
@@ -47,12 +47,12 @@ on:
       recent_geometry:
         description: Registry geometry for the recent tier
         required: false
-        default: recent-8k
+        default: decoupled-2k-8k
         type: string
       archive_geometry:
         description: Registry geometry for the archive tier (used with recent_from)
         required: false
-        default: archive-wide
+        default: decoupled-32k-32k
         type: string
       months:
         description: Calendar months between the cutoff and the anchor
@@ -65,7 +65,7 @@ on:
           directory choice tables; v2 is zcash-transparent-range-v2 with a
           choice table on every shard. A format change needs a new output_dir.
         required: false
-        default: legacy
+        default: v2
         type: choice
         options: [legacy, v2]
       republish:

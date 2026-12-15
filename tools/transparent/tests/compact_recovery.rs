@@ -84,7 +84,7 @@ fn representations_scan_and_resume_without_duplicates() {
         }
     }
     let scripts = vec![ScriptEntry {
-        script: vec![0x76, 0xa9, 0x14, 1],
+        script: vec![0x76, 0xa9, 0x14, 1].try_into().unwrap(),
         required_from: 0,
         origin: ScriptOrigin::Derived,
     }];

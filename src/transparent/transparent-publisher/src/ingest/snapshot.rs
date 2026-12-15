@@ -22,7 +22,7 @@ pub struct Snapshot {
     end: u64,
     count: u64,
     blocks: BTreeMap<u64, BlockEntry>,
-    events: std::sync::Mutex<std::fs::File>,
+    events: std::fs::File,
     events_offset: u64,
     events_first: u64,
     display_dir: PathBuf,
@@ -79,7 +79,7 @@ impl Snapshot {
             end,
             count: store.events_stored(),
             blocks,
-            events: std::sync::Mutex::new(events),
+            events,
             events_offset,
             events_first: first,
             display_dir: store.directory().to_path_buf(),
@@ -119,28 +119,19 @@ impl Journal for Snapshot {
             .offset
             .checked_sub(self.events_offset)
             .ok_or_else(|| EventStoreError::Invariant("snapshot offset precedes suffix".into()))?;
-        let mut file = self.events.lock().unwrap();
-        let end = self
-            .blocks
-            .get(&(h + 1))
-            .map_or(file.metadata()?.len(), |next| {
-                next.offset - self.events_offset
-            });
-        let mut events = transparent_shared::journal::events::read_event_record_version(
-            &mut file,
+        let end = match self.blocks.get(&(h + 1)) {
+            Some(next) => next.offset.checked_sub(self.events_offset).ok_or_else(|| {
+                EventStoreError::Invariant("snapshot offset precedes suffix".into())
+            })?,
+            None => self.events.metadata()?.len(),
+        };
+        transparent_shared::journal::events::read_event_record_version(
+            &self.events,
             entry,
             end,
             self.journal_version,
-        )?;
-        if let Some(events) = &mut events {
-            events.extend(
-                transparent_shared::journal::display_journal::oversized_events(
-                    &self.display_dir,
-                    entry.block_hash,
-                )?,
-            );
-        }
-        Ok(events)
+            h,
+        )
     }
 }
 

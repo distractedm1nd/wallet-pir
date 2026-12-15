@@ -4,7 +4,6 @@
 use super::*;
 use std::collections::BTreeMap;
 use transparent_filter::{LookupKey, ScriptBytes};
-use transparent_shared::journal::display_journal;
 use zakura_pir_protocol::transparent::events::{ReceiveEvent, SpendEvent, TransparentEvent, Txid};
 
 fn receive(height: u64, tag: u8, script: &[u8]) -> (LookupKey, TransparentEvent) {
@@ -68,7 +67,7 @@ fn tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 
 /// A version-4 journal laid out by hand from the documented format: blocks
 /// `0..=tip` of `chain`, with legacy and PQ events at heights one and three and
-/// an oversized legacy script held only in height two's display sidecar.
+/// a 20 KB inline legacy script at height two.
 fn lay_version_four(
     dir: &Path,
     chain: &[Vec<u8>],
@@ -91,6 +90,7 @@ fn lay_version_four(
                 receive(1, 1, &[0x76, 0xa9, 0x14, 1]),
                 pq_receive(1, 2, [0xfe; 32]),
             ],
+            2 => vec![receive(2, 9, &[0x51; 20_000])],
             3 => vec![spend(3, 3, &[0x76, 0xa9, 0x14, 1])],
             _ => vec![],
         };
@@ -102,7 +102,7 @@ fn lay_version_four(
             };
             let raw = event.to_bytes().unwrap();
             events.push(kind);
-            events.extend((raw_key.len() as u16).to_le_bytes());
+            events.extend((raw_key.len() as u32).to_le_bytes());
             events.extend(raw_key);
             events.extend((raw.len() as u16).to_le_bytes());
             events.extend(raw);
@@ -110,22 +110,9 @@ fn lay_version_four(
         blocks.extend(block_hash.internal_bytes());
         blocks.extend(offset.to_le_bytes());
         blocks.extend((in_journal.len() as u64).to_le_bytes());
-        let mut all = in_journal;
-        if height == 2 {
-            let oversized = receive(2, 9, &[0x51; 20_000]);
-            display_journal::write_envelope(
-                &display_journal::V1,
-                dir,
-                block_hash,
-                std::iter::empty(),
-                std::slice::from_ref(&oversized),
-            )
-            .unwrap();
-            all.push(oversized);
-        }
-        laid.push(all);
+        laid.push(in_journal);
     }
-    let checkpoint: Vec<u8> = [events.len() as u64, blocks.len() as u64]
+    let checkpoint: Vec<u8> = [events.len() as u64, blocks.len() as u64, 1]
         .into_iter()
         .flat_map(u64::to_le_bytes)
         .collect();
@@ -138,7 +125,7 @@ fn lay_version_four(
 /// An existing version-4 journal is opened in place by the root-scheduled
 /// writer: an unchanged tip extracts and rewrites nothing, an extension and a
 /// same-height reorg touch only blocks above the kept ones, and a restart
-/// still reads the original records and sidecar under the original codec.
+/// still reads the original records under the original codec.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hand_laid_version_four_journal_resumes_in_place_under_root_ingestion() {
     let follow = follow_fixture().await;
@@ -199,7 +186,7 @@ async fn a_hand_laid_version_four_journal_resumes_in_place_under_root_ingestion(
     drop(writer);
     drop(store);
 
-    // A restart reads the hand-laid records and sidecar under version 4.
+    // A restart reads the hand-laid records under version 4.
     let reopened = EventStore::open(&dir, &genesis, 0).unwrap();
     assert_eq!(reopened.version(), 4);
     assert_eq!(reopened.covered_through(), Some(6));
@@ -207,7 +194,7 @@ async fn a_hand_laid_version_four_journal_resumes_in_place_under_root_ingestion(
         assert_eq!(&reopened.events_at(height as u64).unwrap().unwrap(), events);
     }
     for (path, bytes) in &before {
-        if path.ends_with("meta.json") || path.starts_with(dir.join("display-v1")) {
+        if path.ends_with("meta.json") {
             assert_eq!(&std::fs::read(path).unwrap(), bytes, "{}", path.display());
         }
     }

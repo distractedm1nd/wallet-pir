@@ -144,7 +144,7 @@ struct Shared {
     state: Mutex<State>,
     wake: Condvar,
 }
-struct Core {
+pub(crate) struct Core {
     shared: Arc<Shared>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
@@ -165,21 +165,7 @@ impl Drop for Core {
         }
     }
 }
-fn registry() -> &'static Mutex<Weak<Core>> {
-    static CORE: OnceLock<Mutex<Weak<Core>>> = OnceLock::new();
-    CORE.get_or_init(Default::default)
-}
-fn core() -> Arc<Core> {
-    let mut saved = registry().lock().unwrap();
-    if let Some(core) = saved.upgrade() {
-        return core;
-    }
-    let core = new_core();
-    *saved = Arc::downgrade(&core);
-    core
-}
-
-fn new_core() -> Arc<Core> {
+pub(crate) fn new_core() -> Arc<Core> {
     let shared = Arc::new(Shared::default());
     let worker = shared.clone();
     let thread = std::thread::Builder::new()
@@ -194,8 +180,8 @@ fn new_core() -> Arc<Core> {
 
 /// Called under CATALOG while staging immutable links. Keep repairs from
 /// missing an alias created by another publication before its scope is built.
-pub(crate) fn track_link(object: &Path, alias: &Path) -> io::Result<()> {
-    let Some(core) = registry().lock().unwrap().upgrade() else {
+pub(crate) fn track_link(core: Option<&Core>, object: &Path, alias: &Path) -> io::Result<()> {
+    let Some(core) = core else {
         return Ok(());
     };
     let original = Stamp::of(&open(object)?)?;
@@ -218,10 +204,7 @@ pub(crate) fn track_link(object: &Path, alias: &Path) -> io::Result<()> {
 /// Kept through request admission, waiting and evaluation, including cancellation
 /// of an HTTP waiter while its admitted blocking operation is still running.
 pub(crate) struct QueryActivity(Arc<Core>);
-pub(crate) fn query_activity() -> QueryActivity {
-    activity(core())
-}
-fn activity(core: Arc<Core>) -> QueryActivity {
+pub(crate) fn activity(core: Arc<Core>) -> QueryActivity {
     core.shared.state.lock().unwrap().queries += 1;
     QueryActivity(core)
 }
@@ -234,11 +217,15 @@ impl Drop for QueryActivity {
         }
     }
 }
-fn idle(shared: &Shared) -> io::Result<()> {
-    let mut state = shared.state.lock().unwrap();
-    while state.queries != 0 && !state.stopped {
-        state = shared.wake.wait(state).unwrap();
-    }
+// Under load, yield for up to 10 ms per MiB (about 100 MiB/s) so even a
+// continuous queue leaves the checker and repair stream time to progress.
+const BUSY_DELAY: Duration = Duration::from_millis(10);
+fn throttle(shared: &Shared) -> io::Result<()> {
+    let state = shared.state.lock().unwrap();
+    let (state, _) = shared
+        .wake
+        .wait_timeout_while(state, BUSY_DELAY, |s| s.queries != 0 && !s.stopped)
+        .unwrap();
     if state.stopped {
         return Err(io::Error::other("validation stopped"));
     }
@@ -253,18 +240,16 @@ pub(crate) struct Scope {
     revisions: BTreeMap<String, (u64, Vec<Arc<Job>>)>,
     errors: BTreeMap<String, String>,
 }
-impl Default for Scope {
-    fn default() -> Self {
+impl Scope {
+    pub(crate) fn new(core: Arc<Core>) -> Self {
         Self {
-            core: core(),
+            core,
             activated: OnceLock::new(),
             current: BTreeMap::new(),
             revisions: BTreeMap::new(),
             errors: BTreeMap::new(),
         }
     }
-}
-impl Scope {
     pub(crate) fn current(&mut self, shard: u64, revision: &str) {
         self.current.insert(shard, revision.to_string());
     }
@@ -517,7 +502,7 @@ fn run(shared: Arc<Shared>) {
     }
 }
 fn check(shared: &Shared, job: &Arc<Job>, replacement: Option<&Path>) -> io::Result<()> {
-    idle(shared)?;
+    throttle(shared)?;
     let path = replacement.unwrap_or(&job.primary);
     let mut file = open(path)?;
     let before = Stamp::of(&file)?;
@@ -528,7 +513,7 @@ fn check(shared: &Shared, job: &Arc<Job>, replacement: Option<&Path>) -> io::Res
     let mut buffer = vec![0; CHUNK];
     let mut bytes = 0u64;
     loop {
-        idle(shared)?;
+        throttle(shared)?;
         if Arc::strong_count(job) == 1 {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
@@ -558,7 +543,7 @@ fn check(shared: &Shared, job: &Arc<Job>, replacement: Option<&Path>) -> io::Res
     }
     if replacement.is_some() {
         let _catalog = loop {
-            idle(shared)?;
+            throttle(shared)?;
             // Do not hold the catalog while waiting for query priority or a
             // pinned cache entry. Unrelated publications must keep progressing.
             let catalog = match CATALOG.try_lock() {
@@ -624,12 +609,6 @@ fn check(shared: &Shared, job: &Arc<Job>, replacement: Option<&Path>) -> io::Res
     Ok(())
 }
 
-/// Run only after the synchronization pass has refreshed publisher authority.
-/// Repairs use the same source, TLS policy and transfer budget as normal receipt.
-pub(crate) async fn repair_failed(source: &mut crate::transparent::source::Source, root: &Path) {
-    repair(&core(), source, root).await;
-}
-
 // A cancelled synchronization must leave the artifact retryable and remove its
 // unfinished replacement. Ownership transfers to the checker only after enqueue.
 struct IncomingRepair {
@@ -645,13 +624,15 @@ impl Drop for IncomingRepair {
     }
 }
 
-async fn repair(core: &Arc<Core>, source: &mut crate::transparent::source::Source, root: &Path) {
+/// Run after the synchronization pass refreshes publisher authority.
+pub(crate) async fn repair(
+    core: &Core,
+    source: &mut crate::transparent::source::Source,
+    root: &Path,
+) {
     use tokio::io::AsyncWriteExt;
     let jobs: Vec<_> = {
         let state = core.shared.state.lock().unwrap();
-        if state.queries != 0 {
-            return;
-        }
         state
             .jobs
             .values()
@@ -695,9 +676,15 @@ async fn repair(core: &Arc<Core>, source: &mut crate::transparent::source::Sourc
                 .get(&format!("artifacts/{}", job.expected.sha256))
                 .await?;
             let mut remaining = job.expected.bytes;
+            let mut unthrottled = 0;
             while let Some(chunk) = response.chunk().await? {
-                if core.shared.state.lock().unwrap().queries != 0 {
-                    return Err::<(), publication::Error>("repair yielded to queries".into());
+                // Charge by bytes, independent of the HTTP frame size.
+                unthrottled += chunk.len();
+                while unthrottled >= CHUNK {
+                    if core.shared.state.lock().unwrap().queries != 0 {
+                        tokio::time::sleep(BUSY_DELAY).await;
+                    }
+                    unthrottled -= CHUNK;
                 }
                 remaining = remaining
                     .checked_sub(chunk.len() as u64)
@@ -705,7 +692,7 @@ async fn repair(core: &Arc<Core>, source: &mut crate::transparent::source::Sourc
                 output.write_all(&chunk).await?;
             }
             if remaining != 0 {
-                return Err("repair incomplete".into());
+                return Err::<(), publication::Error>("repair incomplete".into());
             }
             let mut permissions = output.metadata().await?.permissions();
             permissions.set_readonly(true);

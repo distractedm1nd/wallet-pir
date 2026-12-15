@@ -45,7 +45,7 @@ PRODUCTS = ('transparent', 'enhance', 'status', 'receiver')
 NODE = {
     'zakura-chain', 'zakura-consensus', 'zakura-header-chain', 'zakura-mmr-tree',
     'zakura-network', 'zakura-node-services', 'zakura-rpc', 'zakura-script',
-    'zakura-state', 'zakura-test',
+    'zakura-state', 'zakura-test', 'zakura-jsonl-trace', 'zakura-rt',
 }
 # RocksDB under its upstream names and the node's renamed fork.
 DATABASE = {'rocksdb', 'librocksdb-sys', 'zakura-rocksdb', 'zakura-librocksdb-sys'}
@@ -248,7 +248,10 @@ def fast_feedback():
 def examine(directory, kind, options, source, offline):
     consumer = directory / kind
     write_consumer(consumer, kind, options, source)
-    fresh = metadata(consumer / 'Cargo.toml', offline)
+    # Resolve the synthetic consumer's own lock before checking it. Cargo may
+    # prune optional packages when it replaces the workspace root.
+    manifest = consumer / 'Cargo.toml'
+    fresh = metadata(manifest, offline)
     found = local_dependency_problems(fresh)
     for rule in checks(kind):
         found.extend(rule(fresh))

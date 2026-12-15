@@ -410,16 +410,6 @@ fn run_client(
         timeout: *args.timeout,
         user_agent: "transparent-loadtest".into(),
     };
-    let scripts: Vec<ScriptEntry> = spec
-        .scripts
-        .iter()
-        .filter_map(|hex| hex::decode(hex).ok())
-        .map(|script| ScriptEntry {
-            script,
-            origin: ScriptOrigin::Derived,
-            required_from: spec.required_from,
-        })
-        .collect();
     let mut chain = StaticChain::from_map(map);
     // A pinned target below the tip is the sample's anchor, which the sample
     // names by hash; the wallet must accept it as its own chain view would.
@@ -446,7 +436,18 @@ fn run_client(
                 .with_transient_retry_attempts(args.http_attempts as usize),
             stages: stages.clone(),
         };
-        let mut provider = StaticScripts(scripts.clone());
+        let scripts = spec
+            .scripts
+            .iter()
+            .map(|s| {
+                Ok(ScriptEntry {
+                    script: transparent_tools::wallet_key(s)?,
+                    origin: ScriptOrigin::Derived,
+                    required_from: spec.required_from,
+                })
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let mut provider = StaticScripts(scripts);
         let anchor = target.height;
         let report = match &args.store_dir {
             Some(dir) => {

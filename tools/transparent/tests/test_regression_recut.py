@@ -31,6 +31,16 @@ class RecutTest(unittest.TestCase):
             self.assertEqual(new['scripts'], old['scripts'])
             self.assertEqual(new['profile'], old['profile'])
 
+    def test_pq_table_keys_round_trip_and_reject_truncation(self):
+        key = '6a0001' + 'ab' * 32
+        self.previous[0]['scripts'].append(key)
+        cases = recut.build(self.previous, 3517900, 3297827, 0)
+        recut.check(cases, 3517900, 3297827)
+        self.assertEqual(cases[0]['scripts'][-1], key)
+        cases[0]['scripts'][-1] = key[:-2]
+        with self.assertRaisesRegex(RuntimeError, 'noncanonical script'):
+            recut.check(cases, 3517900, 3297827)
+
     def test_boundary_probes_follow_the_cutoff(self):
         cases = {c['id']: c for c in recut.build(self.previous, 3517900, 3297827, 0)}
         self.assertEqual(

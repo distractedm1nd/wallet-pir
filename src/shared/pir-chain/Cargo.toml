@@ -44,23 +44,23 @@ tokio = { version = "1", features = ["rt", "macros", "sync"], optional = true }
 # NU8 support from zakura main (DB format v35).
 # Changing this revision does not upgrade a deployed node; a direct database
 # reader must match the running node's format.
-zakura-chain = { git = "https://github.com/zakura-core/zakura.git", rev = "01625f5a6801f764e83125d24d3645422e7009b1", optional = true }
+zakura-chain = { git = "https://github.com/zakura-core/zakura.git", rev = "45ceb95cdca28650de91c79c4b8790d12efc29a0", optional = true }
 sha2 = "0.10"
 zcash_script = "0.6"
-zcash_protocol = { package = "zakura-protocol", version = "=7.0.0-rc.1" }
+zcash_protocol = { package = "zakura-protocol", version = "7.0.0" }
 # Borrowed transaction wire reader with ZIP 248 v7 and ZIP 273 PQ transparent support.
 # It depends only on zakura-protocol and two hash crates, so reading transactions does
 # not compile the Sapling, Orchard or Halo2 stack. It checks framing, not curve points
 # or proofs.
-zcash_transaction_wire = { package = "zakura-transaction-wire", git = "https://github.com/zcashlabs/wallet-libraries.git", rev = "ead5b83e796c3ffc20cc2f55680c2f18c1563f51" }
-orchard = { package = "zakura-orchard", version = "=7.0.0-rc.1", default-features = false, features = ["std", "backend-halo2"], optional = true }
+zcash_transaction_wire = { package = "zakura-transaction-wire", git = "https://github.com/zakura-core/wallet-libraries.git", rev = "e9e7954063a72bd05ab806f12f24de9948b3ee42" }
+orchard = { package = "zakura-orchard", version = "7.0.0", default-features = false, features = ["std", "backend-halo2"], optional = true }
 # Pinned to the same revision as `zakura-chain`, and it must stay that way: the
 # `rocksdb` reader opens the node's database directly, so its format must match
 # the running node's.
-zakura-state = { git = "https://github.com/zakura-core/zakura.git", rev = "01625f5a6801f764e83125d24d3645422e7009b1", optional = true }
+zakura-state = { git = "https://github.com/zakura-core/zakura.git", rev = "45ceb95cdca28650de91c79c4b8790d12efc29a0", optional = true }
 # Receiver recovery is wallet-libraries' canonical codec, at the revision the
 # services pin. wallet-pir consumes wallet-libraries, never the reverse.
-zakura-pir-protocol = { version = "=0.2.0-alpha.1", default-features = false, features = ["receiver-crypto"], optional = true }
+zakura-pir-protocol = { version = "=0.2.0-rc.2", default-features = false, features = ["receiver-crypto"], optional = true }
 
 [dev-dependencies]
 axum = "0.7"
@@ -69,9 +69,9 @@ hex = "0.4"
 tempfile = "3"
 tokio = { version = "1", features = ["full"] }
 # Independent node decoding and historical block vectors for RPC compatibility tests.
-zakura-chain = { git = "https://github.com/zakura-core/zakura.git", rev = "01625f5a6801f764e83125d24d3645422e7009b1" }
+zakura-chain = { git = "https://github.com/zakura-core/zakura.git", rev = "45ceb95cdca28650de91c79c4b8790d12efc29a0" }
 # Test vectors from the same node revision.
-zakura-test = { git = "https://github.com/zakura-core/zakura.git", rev = "01625f5a6801f764e83125d24d3645422e7009b1" }
+zakura-test = { git = "https://github.com/zakura-core/zakura.git", rev = "45ceb95cdca28650de91c79c4b8790d12efc29a0" }
 
 [[test]]
 name = "enhance"

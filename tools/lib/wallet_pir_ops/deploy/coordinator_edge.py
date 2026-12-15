@@ -111,3 +111,30 @@ def main(argv=None):
 
 if __name__ == '__main__':
     sys.exit(main())
+
+
+def guard_coordinator(text):
+    """Replace only the known transparent handlers, preserving other services."""
+    required = ['handle @transparent_publication {']
+    # The unified wallet host's canonical filter routes are guarded with the
+    # Enhance host's, so maintenance closes every public filter path at once.
+    # Per-block filter routes remain optional only for hosts that still carry them.
+    optional = ['handle @legacy_transparent_filters {',
+                'handle_path /v1/filters/parents/* {', 'handle_path /transparent/v1/filters/parents/* {',
+                'handle @transparent_queries {', 'handle /transparent/v1/filters/parents/* {',
+                'handle /transparent/v1/filters/* {', 'handle @history_metadata {']
+    for marker in required + optional:
+        count = text.count(marker)
+        if count == 0 and marker in optional:
+            continue
+        if count != 1:
+            raise ValueError('cannot identify unique transparent handler: '+marker)
+        start = text.index(marker)+len(marker)
+        depth, end = 1, start
+        while end < len(text) and depth:
+            depth += (text[end] == '{') - (text[end] == '}')
+            end += 1
+        if depth:
+            raise ValueError('unbalanced coordinator configuration')
+        text = text[:start]+'\n\t\theader Retry-After 1\n\t\trespond "transparent fleet maintenance" 503\n\t'+text[end-1:]
+    return text

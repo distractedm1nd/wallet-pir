@@ -14,13 +14,13 @@ use zakura_pir_client::transparent::filter as transparent_filter;
 use zakura_pir_publisher::transparent as transparent_shard;
 
 use std::collections::BTreeMap;
-use transparent_filter::ScriptBytes;
+use transparent_filter::LookupKey;
 use transparent_shard::MAX_SCRIPT_BYTES;
 
 /// One named script set to measure.
 pub struct Workload {
     pub name: String,
-    pub scripts: Vec<ScriptBytes>,
+    pub scripts: Vec<LookupKey>,
     /// What the journal says these scripts hold, for the report.
     pub journal_events: u64,
 }
@@ -31,7 +31,7 @@ pub struct ScriptCensus {
     /// deliberately excluded: it would be in the filters but never in a
     /// directory, so measuring it would measure the coverage gap rather than
     /// the retrieval.
-    pub counts: BTreeMap<Vec<u8>, u64>,
+    pub counts: BTreeMap<LookupKey, u64>,
     pub excluded: u64,
 }
 
@@ -43,16 +43,19 @@ impl ScriptCensus {
         }
     }
 
-    pub fn observe(&mut self, script: &[u8]) {
-        if script.len() > MAX_SCRIPT_BYTES {
+    pub fn observe(&mut self, script: &LookupKey) {
+        if script
+            .to_table_key()
+            .is_none_or(|key| key.len() > MAX_SCRIPT_BYTES)
+        {
             self.excluded += 1;
             return;
         }
-        *self.counts.entry(script.to_vec()).or_insert(0) += 1;
+        *self.counts.entry(script.clone()).or_insert(0) += 1;
     }
 
     /// Scripts ordered by history length, shortest first.
-    fn by_length(&self) -> Vec<(&Vec<u8>, u64)> {
+    fn by_length(&self) -> Vec<(&LookupKey, u64)> {
         let mut ordered: Vec<_> = self.counts.iter().map(|(s, n)| (s, *n)).collect();
         // Ties broken by the script itself, so selection is reproducible rather
         // than dependent on map iteration order.
@@ -60,20 +63,20 @@ impl ScriptCensus {
         ordered
     }
 
-    fn take(&self, at: usize, count: usize) -> Vec<ScriptBytes> {
+    fn take(&self, at: usize, count: usize) -> Vec<LookupKey> {
         let ordered = self.by_length();
         ordered
             .iter()
             .skip(at.min(ordered.len()))
             .take(count)
-            .map(|(script, _)| ScriptBytes::new((*script).clone()))
+            .map(|(script, _)| (*script).clone())
             .collect()
     }
 
-    fn events_of(&self, scripts: &[ScriptBytes]) -> u64 {
+    fn events_of(&self, scripts: &[LookupKey]) -> u64 {
         scripts
             .iter()
-            .filter_map(|script| self.counts.get(script.as_slice()))
+            .filter_map(|script| self.counts.get(script))
             .sum()
     }
 }
@@ -83,7 +86,7 @@ impl ScriptCensus {
 /// Derived from a counter rather than randomness so a run is reproducible, and
 /// checked against the census so a coincidental hit cannot silently turn an
 /// "unused" workload into a used one.
-fn unused(census: &ScriptCensus, count: usize) -> Vec<ScriptBytes> {
+fn unused(census: &ScriptCensus, count: usize) -> Vec<LookupKey> {
     let mut scripts = Vec::with_capacity(count);
     let mut nonce = 0u64;
     while scripts.len() < count {
@@ -92,10 +95,11 @@ fn unused(census: &ScriptCensus, count: usize) -> Vec<ScriptBytes> {
         bytes.extend_from_slice(&[0xee; 12]);
         bytes.extend_from_slice(&[0x88, 0xac]);
         nonce += 1;
-        if census.counts.contains_key(&bytes) {
+        let key = LookupKey::legacy(bytes);
+        if census.counts.contains_key(&key) {
             continue;
         }
-        scripts.push(ScriptBytes::new(bytes));
+        scripts.push(key);
     }
     scripts
 }

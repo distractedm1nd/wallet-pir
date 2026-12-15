@@ -43,39 +43,14 @@ inspiring = { git = "https://github.com/valargroup/ipir-sp", rev = "5ea080a3281a
 reinspiring = { git = "https://github.com/valargroup/ipir-sp", rev = "5ea080a3281a01c5459f585e0a1bbbde50ec2bd2" }
 simplepir-kernel = { git = "https://github.com/valargroup/ipir-sp", rev = "5ea080a3281a01c5459f585e0a1bbbde50ec2bd2" }
 
-# Wallet libraries pinned to feat/pq-transparent-pir (ead5b83e796c, stacked on transaction-wire 30e1bec90628 and
-# based on zakura-core/wallet-libraries 41fc65ca including #518 ZIP 233 NSM display-v2x).
-zakura-pir-protocol = { git = "https://github.com/zcashlabs/wallet-libraries.git", rev = "ead5b83e796c3ffc20cc2f55680c2f18c1563f51" }
-zakura-pir-publisher = { git = "https://github.com/zcashlabs/wallet-libraries.git", rev = "ead5b83e796c3ffc20cc2f55680c2f18c1563f51" }
-zakura-pir-query-server = { git = "https://github.com/zcashlabs/wallet-libraries.git", rev = "ead5b83e796c3ffc20cc2f55680c2f18c1563f51" }
-zakura-pir-server-core = { git = "https://github.com/zcashlabs/wallet-libraries.git", rev = "ead5b83e796c3ffc20cc2f55680c2f18c1563f51" }
-zakura-pir-client = { git = "https://github.com/zcashlabs/wallet-libraries.git", rev = "ead5b83e796c3ffc20cc2f55680c2f18c1563f51" }
-zakura-filters = { git = "https://github.com/zcashlabs/wallet-libraries.git", rev = "ead5b83e796c3ffc20cc2f55680c2f18c1563f51" }
+# Use one revision for every wallet-libraries package, including transaction-wire.
+zakura-pir-protocol = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "e9e7954063a72bd05ab806f12f24de9948b3ee42" }
+zakura-pir-publisher = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "e9e7954063a72bd05ab806f12f24de9948b3ee42" }
+zakura-pir-query-server = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "e9e7954063a72bd05ab806f12f24de9948b3ee42" }
+zakura-pir-server-core = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "e9e7954063a72bd05ab806f12f24de9948b3ee42" }
+zakura-pir-client = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "e9e7954063a72bd05ab806f12f24de9948b3ee42" }
+zakura-filters = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "e9e7954063a72bd05ab806f12f24de9948b3ee42" }
 
-# Redirect wallet-libraries' git Common dependencies to the published 7.0.0-rc.1
-# crates.io family that zakura v1.10.0 pins, keeping one Common source in Cargo.lock.
-[patch."https://github.com/zakura-core/common.git"]
-zakura-address = { version = "=7.0.0-rc.1" }
-zakura-bellman = { version = "=7.0.0-rc.1" }
-zakura-bls12-381 = { version = "=7.0.0-rc.1" }
-zakura-equihash = { version = "=7.0.0-rc.1" }
-zakura-halo2-gadgets = { version = "=7.0.0-rc.1" }
-zakura-halo2-poseidon = { version = "=7.0.0-rc.1" }
-zakura-halo2-proofs = { version = "=7.0.0-rc.1" }
-zakura-jubjub = { version = "=7.0.0-rc.1" }
-zakura-note-encryption = { version = "=7.0.0-rc.1" }
-zakura-orchard = { version = "=7.0.0-rc.1" }
-zakura-orchard-legacy = { version = "=7.0.0-rc.1" }
-zakura-pairing = { version = "=7.0.0-rc.1" }
-zakura-pasta-curves = { version = "=7.0.0-rc.1" }
-zakura-primitives = { version = "=7.0.0-rc.1" }
-zakura-protocol = { version = "=7.0.0-rc.1" }
-zakura-reddsa = { version = "=7.0.0-rc.1" }
-zakura-redjubjub = { version = "=7.0.0-rc.1" }
-zakura-sapling-crypto = { version = "=7.0.0-rc.1" }
-zakura-sinsemilla = { version = "=7.0.0-rc.1" }
-zakura-transparent = { version = "=7.0.0-rc.1" }
-zakura-zcash-script = { version = "=0.0.4-rc.1" }
 
 # spiral-rs's Barrett reduction is intentionally wrapping: `barrett_raw_u128`
 # computes `zy * cr1 + tmp3 + carry` and relies on it wrapping modulo 2^64. That

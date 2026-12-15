@@ -166,12 +166,9 @@ the number of scripts a wallet tests, not against block downloads as in BIP 158.
 The source schema is `transparent-shard-v13` ([design](decoupled-pages-design.md)). Both
 tables retain 4,096-byte rows, which is one native PIR instance. Entries and events have
 variable widths within those rows. Earlier shard bytes are refused, not reinterpreted.
-The checked-in `tools/deploy/probe/transparent-history.json` retains its captured `v12`
-mainnet provenance until cutover; follow the offline-bootstrap and fleet-level cutover in
-[deployment](deployment.md#schema-v12-to-v13-direct-cutover) to prepare `v4` journals,
-seal the initial `v13` publication, regenerate and validate the probe fixture with
-`tools/transparent/scripts/activity-query-fixture.py` and
-`tools/enhance/scripts/transparent-canary-pins.py`, and switch the fleet cleanly.
+Keep the captured v12 mainnet probe until the first sealed v13 publication.
+Follow the [v13 bootstrap](deployment.md#bootstrap-transparent-history-v13) to ingest
+v4 journals, publish both tiers and validate the replacement probe against the node.
 
 A shard is a *directory shard*: one directory table over its range and up to 32 *page
 shards*, each its own table over a consecutive part of the range, served as the table

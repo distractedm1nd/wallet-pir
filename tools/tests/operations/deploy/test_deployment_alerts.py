@@ -78,7 +78,7 @@ class DeploymentNotificationsTests(unittest.TestCase):
 
     def test_mutating_commands_bracket_the_existing_operation(self):
         from wallet_pir_ops.deploy import cli
-        for command in ('coordinator-edge-deploy', 'status-routing-rollback', 'schema-deploy'):
+        for command in ('coordinator-edge-deploy', 'status-routing-rollback', 'transparent-binary-deploy'):
             with self.subTest(command=command):
                 self.monitor.calls.clear()
                 def operation(*_args, **_kwargs):

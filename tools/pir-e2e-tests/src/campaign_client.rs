@@ -1,7 +1,7 @@
-//! Test-only process using the original released 391 adapter and c085 engine.
-mod display;
-use std::{io::Read, time::Duration};
-use zakura_pir_transparent::{
+//! Standalone v13 wallet process for the local HTTP campaign.
+use std::{io::Read, process::ExitCode, time::Duration};
+use zakura_pir_client::transparent::{engine as transparent_wallet, filter as transparent_filter};
+use zakura_pir_client::transparent::{
     FilterSource, HttpExchange, HttpFailure, HttpReply, HttpRequest, ShardTransport,
     TransparentPirHttp,
 };
@@ -53,13 +53,23 @@ impl HttpExchange for Exchange {
         })
     }
 }
-fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("{err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let args: Vec<_> = std::env::args().collect();
     if args.len() == 5 && args[2] == "--display" {
-        return display::lookup(&args[1], &args[3], &args[4]);
+        return lookup(&args[1], &args[3], &args[4]);
     }
     if args.len() != 4 {
-        return Err("usage: frozen-provider-client ORIGIN SCRIPT_HEX BIRTHDAY".into());
+        return Err("usage: campaign-client ORIGIN TABLE_KEYS_HEX BIRTHDAY".into());
     }
     let mut http = TransparentPirHttp::new(
         Exchange {
@@ -79,15 +89,21 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let (init, _) = shards.init()?;
     let geometry = transparent_wallet::parse_init(&init)?;
     let birthday = args[3].parse()?;
-    let script = transparent_filter::ScriptBytes::new(hex::decode(&args[2])?);
+    let keys = args[2]
+        .split(',')
+        .map(|s| {
+            transparent_filter::LookupKey::from_table_key(&hex::decode(s)?)
+                .ok_or_else(|| "invalid campaign table key".into())
+        })
+        .collect::<Result<Vec<_>, Box<dyn std::error::Error + Send + Sync>>>()?;
     let last = map.shards.last().ok_or("empty map")?;
-    let outcome = transparent_wallet::sync(
+    let outcome = transparent_wallet::sync_keys(
         &map,
         map_bytes,
         &geometry,
         &mut filters,
         &mut shards,
-        &[script],
+        &keys,
         birthday,
         &transparent_wallet::StaticChain::from_map(&map),
         &transparent_wallet::Anchor {
@@ -115,4 +131,40 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         "utxos":utxos,"spends":spends,"history":history,"unresolved":outcome.ledger.unresolved().len()})
     );
     Ok(())
+}
+
+use zakura_pir_client::transparent::{TxidDisplayClient, TxidHttp, TxidLookup};
+
+pub fn lookup(
+    origin: &str,
+    txid: &str,
+    height: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let txid: [u8; 32] = hex::decode(txid)?
+        .try_into()
+        .map_err(|_| "txid must be 32 bytes")?;
+    let mut transport = TxidHttp::new(Exchange {
+        origin: origin.into(),
+        client: reqwest::blocking::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .timeout(std::time::Duration::from_secs(15))
+            .build()?,
+    });
+    let result = TxidDisplayClient::new().with_min_recent_floor(1).lookup(
+        &mut transport,
+        txid,
+        height.parse()?,
+        &|| false,
+    )?;
+    match result {
+        TxidLookup::Found { entry, .. } => {
+            println!(
+                "{}",
+                serde_json::json!({"entry_hex": hex::encode(entry.encode()?)})
+            );
+            Ok(())
+        }
+        other => Err(format!("campaign display client did not find entry: {other:?}").into()),
+    }
 }

@@ -157,7 +157,8 @@ def check(cases, anchor, cutoff):
             raw = bytes.fromhex(script)
             p2pkh = len(raw) == 25 and raw[:3] == b'\x76\xa9\x14' and raw[23:] == b'\x88\xac'
             p2sh = len(raw) == 23 and raw[:2] == b'\xa9\x14' and raw[22] == 0x87
-            if not (p2pkh or p2sh) or raw.hex() != script:
+            pq = len(raw) == 35 and raw[0] == 0x6a
+            if not (p2pkh or p2sh or pq) or raw.hex() != script:
                 raise RuntimeError(f"{case['id']}: noncanonical script")
     if cutoff >= anchor:
         raise RuntimeError('cutoff must precede the anchor')

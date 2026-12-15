@@ -37,6 +37,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use transparent_events::TransparentEvent;
 use transparent_shared::journal::events::EventStore;
+use zakura_pir_protocol::transparent::{filter::LookupKey, shard::MAX_SCRIPT_BYTES};
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -89,13 +90,13 @@ impl Lcg {
 }
 
 /// A synthetic P2PKH script that no chain activity should name.
-fn unused_script(lcg: &mut Lcg) -> Vec<u8> {
+fn unused_script(lcg: &mut Lcg) -> LookupKey {
     let mut bytes = vec![0x76, 0xa9, 0x14];
     for _ in 0..20 {
         bytes.push((lcg.next() & 0xff) as u8);
     }
     bytes.extend_from_slice(&[0x88, 0xac]);
-    bytes
+    LookupKey::legacy(bytes)
 }
 
 /// Bounded reservoir of scripts seen in a height window.
@@ -105,25 +106,25 @@ fn reservoir(
     through: u64,
     lcg: &mut Lcg,
     want: usize,
-) -> Result<Vec<Vec<u8>>, BoxError> {
-    let mut seen: HashSet<Vec<u8>> = HashSet::new();
-    let mut picked: Vec<Vec<u8>> = Vec::new();
+) -> Result<Vec<LookupKey>, BoxError> {
+    let mut seen: HashSet<LookupKey> = HashSet::new();
+    let mut picked: Vec<LookupKey> = Vec::new();
     let mut count = 0u64;
     for height in from..=through {
         for (key, _) in store.events_at(height)?.unwrap_or_default() {
             let Some(table_key) = key.to_table_key() else {
                 continue;
             };
-            if table_key.len() > 40 || !seen.insert(table_key.as_ref().to_vec()) {
+            if table_key.len() > MAX_SCRIPT_BYTES || !seen.insert(key.clone()) {
                 continue;
             }
             count += 1;
             if picked.len() < want {
-                picked.push(table_key.into_owned());
+                picked.push(key);
             } else {
                 let slot = lcg.below(count);
                 if (slot as usize) < want {
-                    picked[slot as usize] = table_key.into_owned();
+                    picked[slot as usize] = key;
                 }
             }
         }
@@ -132,17 +133,21 @@ fn reservoir(
 }
 
 /// Event counts per script over a window, for the reused tail.
-fn counts(store: &EventStore, from: u64, through: u64) -> Result<HashMap<Vec<u8>, u64>, BoxError> {
-    let mut counts: HashMap<Vec<u8>, u64> = HashMap::new();
+fn counts(
+    store: &EventStore,
+    from: u64,
+    through: u64,
+) -> Result<HashMap<LookupKey, u64>, BoxError> {
+    let mut counts: HashMap<LookupKey, u64> = HashMap::new();
     for height in from..=through {
         for (key, _) in store.events_at(height)?.unwrap_or_default() {
             let Some(table_key) = key.to_table_key() else {
                 continue;
             };
-            if table_key.len() > 40 {
+            if table_key.len() > MAX_SCRIPT_BYTES {
                 continue;
             }
-            *counts.entry(table_key.into_owned()).or_default() += 1;
+            *counts.entry(key).or_default() += 1;
         }
     }
     Ok(counts)
@@ -159,8 +164,8 @@ struct Activity {
 /// Digest of the events a wallet of `scripts` should recover over
 /// `[from, through]`: the canonical bytes of those events in canonical order.
 fn expected_digest(
-    activity: &HashMap<Vec<u8>, Activity>,
-    scripts: &[Vec<u8>],
+    activity: &HashMap<LookupKey, Activity>,
+    scripts: &[LookupKey],
     from: u64,
     through: u64,
 ) -> Result<(String, u64), BoxError> {
@@ -238,12 +243,12 @@ fn main() -> Result<(), BoxError> {
         n * 2,
     )?;
     let tail_counts = counts(&store, anchor.saturating_sub(20_000).max(cutoff), anchor)?;
-    let mut reused: Vec<(Vec<u8>, u64)> = tail_counts.into_iter().collect();
+    let mut reused: Vec<(LookupKey, u64)> = tail_counts.into_iter().collect();
     reused.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     reused.truncate(n);
-    let unused: Vec<Vec<u8>> = (0..n * 4).map(|_| unused_script(&mut lcg)).collect();
+    let unused: Vec<LookupKey> = (0..n * 4).map(|_| unused_script(&mut lcg)).collect();
 
-    let mut candidates: HashSet<Vec<u8>> = HashSet::new();
+    let mut candidates: HashSet<LookupKey> = HashSet::new();
     for group in [
         &day,
         &week,
@@ -261,17 +266,14 @@ fn main() -> Result<(), BoxError> {
         candidates.len()
     );
 
-    let mut activity: HashMap<Vec<u8>, Activity> = HashMap::new();
+    let mut activity: HashMap<LookupKey, Activity> = HashMap::new();
     let started = std::time::Instant::now();
     for height in start..=anchor {
         for (key, event) in store.events_at(height)?.unwrap_or_default() {
-            let Some(table_key) = key.to_table_key() else {
-                continue;
-            };
-            if !candidates.contains(table_key.as_ref()) {
+            if !candidates.contains(&key) {
                 continue;
             }
-            let entry = activity.entry(table_key.into_owned()).or_default();
+            let entry = activity.entry(key).or_default();
             entry.first.get_or_insert(height);
             entry.last = Some(height);
             entry.events.push(event);
@@ -282,18 +284,18 @@ fn main() -> Result<(), BoxError> {
     }
     eprintln!("pass done in {:.0}s", started.elapsed().as_secs_f64());
 
-    let active = |s: &Vec<u8>| activity.get(s).is_some_and(|a| !a.events.is_empty());
-    let first_of = |s: &Vec<u8>| activity.get(s).and_then(|a| a.first);
+    let active = |s: &LookupKey| activity.get(s).is_some_and(|a| !a.events.is_empty());
+    let first_of = |s: &LookupKey| activity.get(s).and_then(|a| a.first);
 
     let mut clients: Vec<serde_json::Value> = Vec::new();
-    let mut push = |class: &str, scripts: Vec<Vec<u8>>, from: u64| -> Result<(), BoxError> {
+    let mut push = |class: &str, scripts: Vec<LookupKey>, from: u64| -> Result<(), BoxError> {
         if scripts.is_empty() {
             return Ok(());
         }
         let (digest, events) = expected_digest(&activity, &scripts, from, anchor)?;
         clients.push(serde_json::json!({
             "class": class,
-            "scripts": scripts.iter().map(hex::encode).collect::<Vec<_>>(),
+            "scripts": scripts.iter().map(|key| hex::encode(key.to_table_key().expect("sampled filter key"))).collect::<Vec<_>>(),
             "required_from": from,
             "expected_range": [from, anchor],
             "expected_digest": digest,
@@ -303,12 +305,12 @@ fn main() -> Result<(), BoxError> {
     };
 
     // Unused: verified absent by the pass.
-    let confirmed_unused: Vec<Vec<u8>> = unused.iter().filter(|s| !active(s)).cloned().collect();
+    let confirmed_unused: Vec<LookupKey> = unused.iter().filter(|s| !active(s)).cloned().collect();
     for chunk in confirmed_unused.chunks(4).take(n) {
         push("unused", chunk.to_vec(), start)?;
     }
     // Small active: a few events, drawn from the recent reservoir.
-    let small: Vec<Vec<u8>> = recent
+    let small: Vec<LookupKey> = recent
         .iter()
         .filter(|s| {
             activity
@@ -335,14 +337,12 @@ fn main() -> Result<(), BoxError> {
     ] {
         for pair in pool.chunks(2).take(n) {
             let mut scripts = pair.to_vec();
-            scripts.push(unused_iter.next().cloned().unwrap_or_default());
-            scripts.push(unused_iter.next().cloned().unwrap_or_default());
-            scripts.retain(|s| !s.is_empty());
+            scripts.extend(unused_iter.by_ref().take(2).cloned());
             push(class, scripts, anchor - k + 1)?;
         }
     }
     // Six-month restore: activity entirely at or above the cutoff.
-    let recent_only: Vec<Vec<u8>> = recent
+    let recent_only: Vec<LookupKey> = recent
         .iter()
         .filter(|s| first_of(s).is_some_and(|h| h >= cutoff))
         .cloned()
@@ -357,7 +357,7 @@ fn main() -> Result<(), BoxError> {
         push("restore-6m", scripts, cutoff)?;
     }
     // Old birthday: activity below the cutoff, restored from the start.
-    let old: Vec<Vec<u8>> = archive_lo
+    let old: Vec<LookupKey> = archive_lo
         .iter()
         .chain(archive_mid.iter())
         .filter(|s| first_of(s).is_some_and(|h| h < cutoff))
@@ -367,7 +367,7 @@ fn main() -> Result<(), BoxError> {
         push("restore-old", group.to_vec(), start)?;
     }
     // Multi-script: many active recent scripts in one wallet.
-    let multi_pool: Vec<Vec<u8>> = recent.iter().filter(|s| active(s)).cloned().collect();
+    let multi_pool: Vec<LookupKey> = recent.iter().filter(|s| active(s)).cloned().collect();
     for group in multi_pool.chunks(cli.multi_scripts).take(n) {
         if group.len() < cli.multi_scripts / 2 {
             break;

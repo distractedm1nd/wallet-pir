@@ -260,9 +260,11 @@ pub fn publish_laid(
 
 /// [`publish_laid`], with the last shard naming `tail_supersedes` as the
 /// revision it supersedes.
-pub fn publish_laid_superseding(
+pub fn publish_laid_superseding<
+    K: Clone + Into<transparent_filter::LookupKey> + std::fmt::Debug,
+>(
     dir: &Path,
-    events: &[(ScriptBytes, TransparentEvent)],
+    events: &[(K, TransparentEvent)],
     shards: &[Laid],
     recuts: Vec<Recut>,
     hash: impl Fn(u64) -> BlockHash,
@@ -303,13 +305,13 @@ pub fn event_height(event: &TransparentEvent) -> u64 {
 }
 
 /// Builds one shard and writes its revision directory, returning its entry.
-fn write_shard(
+fn write_shard<K: Clone + Into<transparent_filter::LookupKey> + std::fmt::Debug>(
     dir: &Path,
     laid: Laid,
     shard_id: u64,
     supersedes: &str,
     parent_digest: &str,
-    events: &[(ScriptBytes, TransparentEvent)],
+    events: &[(K, TransparentEvent)],
     hash: &dyn Fn(u64) -> BlockHash,
 ) -> ShardMapEntry {
     let Laid {

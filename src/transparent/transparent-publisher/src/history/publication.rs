@@ -523,6 +523,7 @@ pub fn publish_until(
                 "events_stored": store.events_stored(),
             },
             "published": {
+                "directory_choice": cli.directory_choice,
                 "start_height": first,
                 "through": covered,
                 "anchor_hash": store

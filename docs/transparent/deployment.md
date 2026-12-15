@@ -1,92 +1,136 @@
 # Transparent PIR deployment
 
-Accepted target: 2026-09-07. Implement and validate through [remaining work](remaining-work.md). Live state is recorded only in [status](status.md). This supersedes the nine-small-archive-worker plan and the single-global-geometry proposals.
+## Bootstrap Transparent History v13
 
-If an unstaged cutover loses its captured publication to predecessor collection,
-`schema-reconcile-plan` and `schema-reconcile-preflight` can bind one newer,
-already warm v10 map on every original worker to the original transaction and
-recipe digest. `schema-reconcile-deploy --expect-plan-sha256 <reviewed-digest>`
-retains the displaced coordinator activation records and prior destination
-bytes, then runs guarded private HTTP, reopened SQLite, and both canonical HTTPS
-proofs before resuming predecessor load. It accepts only the original captured
-namespace and complete pinned predecessor fleet; it cannot install v11 or choose
-arbitrary source files. A partial adoption refuses replay. Successful newer
-revision recovery is recorded as `reconciled-v10`, preserving the original failed
-rollback and any missed recovery deadline. It does not satisfy rollback timing
-acceptance; a fresh coherent baseline and actual rollback rehearsal remain
-required before final qualification.
+Start with an empty journal and publication root. History reads journal v4
+(`key_kind || key_len || key_bytes`) and publishes `transparent-shard-v13`
+with `FLAG_PQ`. It rejects older journals and shard manifests. Use matching
+wallets and new query-server state and cache directories. See [status](status.md)
+for live state and [remaining work](remaining-work.md) for open gates.
 
-Fresh schema captures protect each named collector-owned publication generation
-with hard links in a private sibling outside the controller and worker collection
-roots, on the original filesystem. Completion binds the captured map checksum
-and full file inode/size/mode/ownership/mtime inventory. This protects immutable
-tables against unlink collection; native table verification remains required.
-Rollback validates the entire baseline and protection before reconstructing a
-missing generation. Changed generations, links, special files and unfinished
-restore directories refuse recovery. Coordinator authority remains stopped until
-every restored worker proves the captured exact assignment, then private proof
-waits for the guarded predecessor authority endpoint.
+### Build and ingest from genesis
 
-Product input staging pins the reviewed generations before the long native
-preflight, using the input-preparation owner and each worker's remote owner and
-lock. This changes only private retention links. Capture then derives the actual
-active generation from the independently copied activation records after writers
-are quiet, and protects that generation as well if publication advanced during
-preflight. The complete baseline binds those additional generations to the copied
-records. An older protected child alone cannot satisfy a worker's captured active
-identity. Unfinished pins refuse reuse; unknown remote outcomes require owner
-observation and explicit reconciliation before another staging attempt.
+Pin the reviewed source commit and merged wallet-libraries revisions. Use a
+mainnet archive node that retains raw transactions and transparent indexes.
+Build against the node's Zakura revision. Set `STATE` to its cache root,
+`COOKIE` to its RPC cookie file and `RPC` to its RPC URL. Pick a finalized
+height `ANCHOR`. Record its hash and header time independently at the node.
+Check free space for the journal, publication and subsequent revisions on the
+actual filesystems. Keep a single writer per journal.
 
-After capture and before withdrawal, the coordinator compares every captured
-worker's exact warm map and assignment checksum to its protected native map and
-coordinator activation target. It independently checks genesis and every current
-and retained advertised anchor against the node. A mismatch fails preservation
-before v11 staging. Rollback allocates 60/140/300/100/140 seconds to withdrawal,
-restore, cold-cache/private verification, reopen and public verification,
-respectively: 740 seconds total, within the 900-second recovery ceiling.
+```sh
+set -eu
+SHA=$(git rev-parse HEAD)
+JOURNAL=/srv/transparent-activity/full-v4/journal
+ROOT=/srv/transparent-activity/full-v13/publications
+PUBLICATION="$ROOT/initial-$ANCHOR"
+REPORTS="/srv/transparent-activity/full-v13/checks-$ANCHOR"
+mkdir -p "$ROOT"
+mkdir "$REPORTS"
+cargo build --locked --release -p pir-publisher -p transparent-tools \
+  --features pir-publisher/rocksdb-reader,pir-publisher/transparent-detail,transparent-tools/rocksdb-reader \
+  --bin pir-publisher --bin shard-cutoff --bin event-spotcheck --bin shard-verify --bin quality-canary
+export PATH="$PWD/target/release:$PATH"
+pir-publisher ingest-events --state-dir "$STATE" --data-dir "$JOURNAL" \
+  --start-height 0 --stop-height "$ANCHOR"
+```
 
-Candidate worker runtime caches are prepared within the guarded staging phase,
-using only the installed checksum-bound worker unit and reviewed active map,
-assignment and binary. The predecessor worker is stopped first. Preparation
-has a 1200-second bound within the existing 1800-second staging phase, checks
-host memory and disk availability at or above 20 percent, rejects OOM/restarts,
-and reads persistence counters from the bounded native readiness cache object,
-rejecting duplicate/missing/malformed fields. It waits for native warm completion
-with zero cache-write failures and pending writes. It then stops the candidate under the same remote owner and lock,
-retaining disk caches. Missing observations, foreign identity or interrupted
-owners refuse progress. Preparation never reopens routes or qualifies serving;
-subsequent activation still performs its independent 300-second exact warm proof,
-installed setup checks and private/both canonical encrypted-query proofs.
-Rollback deadlines and resource floors are unchanged.
+Always pass `--start-height 0`, including when resuming a checkpoint.
+The reader reopens its RocksDB secondary every 4,096 blocks to follow live
+compaction. For a static snapshot, pass `--state-window-blocks 0` to reuse
+the same reader and cache for the whole ingest.
+The CLI defaults to Ironwood activation. If you run Transaction Details,
+repeat the ingest with `--txid-display` and a separate fresh `--data-dir`.
+Its controller needs its own v4 journal and display sidecars.
 
-Public recovery now runs two independent native client proofs with separate
-reopened SQLite stores, using each canonical origin as the encrypted query
-origin in turn. A successful metadata request or filter request alone does not
-qualify that origin's setup and query path. Both client results must pass before
-the public proof receipt is recorded; either failure withdraws both origins.
+### Check events and publish both tiers
 
-After a completed adoption, an ordinary `verify-rollback` failure may use
-`schema-reconcile-resume-plan` / `schema-reconcile-resume-preflight` /
-`schema-reconcile-resume-deploy`. The `--map-sha256` argument binds the original
-adoption plan digest in this mode; deploy additionally binds the new preflight
-digest. Resume verifies retained adoption completion, preserved prior bytes,
-the complete current canonical predecessor fleet and the accepted adoption
-anchor. It executes only the final private proof, reopen, and public proof
-phases, without replaying restoration. Partial installation, uncertain remote
-outcomes, and failures in other phases refuse this path.
+Set `HEIGHTS` to comma-separated heights for known spends and outputs.
+Include PQ activity, v7 explicit fees, shielded balances and NSM burns where
+the chain has them. Record absent cases and run them in the PQ test campaign.
+Stop on any mismatch or change to the pinned anchor. Keep the six-month
+boundary from `cutoff.height` for this publication lineage.
 
-If private proof stopped predecessor authority, use the closed
-`schema-reconcile-resume-prepare-plan` / `schema-reconcile-resume-prepare-preflight`
-/ `schema-reconcile-resume-prepare-deploy` path first. It checks the retained
-current publication, manifests, every pinned warm worker and canonical anchor
-without requiring the stopped authority HTTP endpoint. It derives the private
-relay from the checksum-bound captured fleet's internal listener and requires
-the same captured router IP. Only captured predecessor filter and authority
-units may start; public origins remain guarded. Preparation is recorded
-separately and is not client acceptance. Then run the ordinary closed resume
-proof. An uncertain preparation refuses further actions until
-`schema-reconcile-resume-prepare-reconcile` observes its owner gone and either
-its exact completion receipt or complete coordinator quiescence.
+```sh
+event-spotcheck --data-dir "$JOURNAL" --through "$ANCHOR" --heights "$HEIGHTS" \
+  --zakura-rpc-url "$RPC" --zakura-cookie "$COOKIE" --source-sha "$SHA" \
+  --out "$REPORTS/spotcheck.json"
+shard-cutoff --data-dir "$JOURNAL" --state-dir "$STATE" --anchor-height "$ANCHOR" \
+  --months 6 --archive-geometry decoupled-32k-32k --source-sha "$SHA" \
+  --out "$REPORTS/cutoff.json"
+RECENT=$(jq -er .cutoff.height "$REPORTS/cutoff.json")
+pir-publisher publish-history --data-dir "$JOURNAL" --output "$PUBLICATION" \
+  --through "$ANCHOR" --recent-from "$RECENT" --recent-geometry decoupled-2k-8k \
+  --archive-geometry decoupled-32k-32k --range-profile zcash-transparent-range-v2 \
+  --directory-choice all --zakura-rpc-url "$RPC" --zakura-cookie "$COOKIE" \
+  --source-sha "$SHA" --record "$REPORTS/publication.json"
+shard-verify --shard-dir "$PUBLICATION" --publication "$REPORTS/publication.json" \
+  --expect-directory-choice all --expect-start 0 --expect-through "$ANCHOR" --expect-recent-from "$RECENT" \
+  --expect-recent-geometry decoupled-2k-8k --expect-archive-geometry decoupled-32k-32k \
+  --data-dir "$JOURNAL" --rebuild-all --out "$REPORTS/verification.json"
+```
+
+Confirm that the publication record matches the node's anchor hash. Check
+the schema in each `<manifest_digest>/manifest.json`. The map `shards.json`
+has no schema field. Keep the verified publication immutable.
+
+### Qualify the mainnet probe
+
+Generate the probe from the first verified mainnet v13 publication with sealed
+directories and pages in both tiers. The release workflow requires the v13 probe.
+The [v12 capture](https://github.com/valargroup/wallet-pir/blob/b35fd1fe0588b7c98854c2df4e86e594cda69db1/tools/deploy/probe/transparent-history.json) remains in Git history.
+
+```sh
+CANDIDATE="$REPORTS/transparent-history.json"
+python3 tools/transparent/scripts/activity-query-fixture.py \
+  --shard-dir "$PUBLICATION" --representative --out "$CANDIDATE"
+python3 tools/enhance/scripts/transparent-canary-pins.py \
+  --fixture "$CANDIDATE" --shard-map "$PUBLICATION/shards.json" \
+  --rpc-url "$RPC" --cookie "$COOKIE" >"$REPORTS/pins.json"
+cat "$REPORTS/pins.json"
+```
+
+The exporter verifies the file length and SHA-256 of each selected segment.
+It chooses one occupied sealed table per traffic group and keeps the encoded
+fixture below the validator's 2 MiB input limit. The validator checks each
+revision against the map and checks the highest selected terminal block
+against the node. Review the four tables, hashes and anchor. Copy the candidate
+to `tools/deploy/probe/transparent-history.json` and commit it. Publish that
+commit as the release. Never derive expected bytes from a query-server answer.
+
+### Deploy and check the first release
+
+1. Set `transparent_history.data_dir`, `publication_root` and
+   `initial_publication` to the fresh paths. Check the publisher and each query
+   server with `--config <file> --check`. Point each host's `pirctl` probe at
+   its local listener. Confirm the archive upstream can serve recent replicas.
+2. Rehearse startup and failed verification in staging. For the approved
+   release, run `tools/deploy/pir-deploy --cold product transparent <release-sha> --breaking`.
+   The fleet lease covers the publisher and then the unified and Transparent
+   query hosts. Use `--cold all <release-sha>` for a coordinated all-product
+   rollout if Transaction Details also needs its first release.
+3. Require local verification on every host and the final public probe.
+   Run the canary against the Transparent origin with the pins from the node.
+
+   ```sh
+   quality-canary --url "$ORIGIN" --fixture "$CANDIDATE" --all \
+     --fixture-sha256 "$(jq -er .fixture_sha256 "$REPORTS/pins.json")" \
+     --anchor-height "$(jq -er .anchor_height "$REPORTS/pins.json")" \
+     --anchor-hash "$(jq -er .anchor_hash "$REPORTS/pins.json")" \
+     --rpc-url "$RPC" --cookie "$COOKIE"
+   ```
+
+4. Retarget the independent canary with
+   `tools/enhance/scripts/retarget-transparent-quality.py`. Check
+   [monitoring](../enhance/observability-alerting.md), wallet recovery and
+   tail publication before admitting traffic. Record the release, map, probe
+   and anchor hashes with the qualification results.
+
+On failure, withdraw History from routing. Preserve logs and verified data.
+A release symlink rollback leaves external configuration and data in place.
+Restore a consistent v13 release, configuration, publication and probe under
+the fleet lease. Repeat verification before reopening. For subsequent compatible
+updates, run the [operator guide](../operations.md) dry run first.
 
 ## Node RPC policy
 
@@ -94,10 +138,11 @@ The JSON-RPC path uses the server-only `zakura-server-chain` adapter
 (`src/shared/pir-chain`). It reads the RPC cookie when constructed, maps HTTP 401 to an invalid
 cookie, and allows 120 seconds for the whole request, including connecting and
 reading the body. There is no separate connection timeout. The whole response,
-including a batch, is limited to 64 MiB with or without Content-Length. Valid
-large historical-transaction batches can exceed this cap and fail; there is no
-automatic retry, splitting or endpoint fallback. Valid batch replies are matched
-by integer ID and returned in request order. Chain interpretation, canonical
+including a batch, is limited to 64 MiB with or without Content-Length. The
+prevout readers halve an oversized batch until a prefix fits. They double
+the batch size after each full response up to 256 transactions. They fail if
+one transaction exceeds the limit. The client matches replies by integer ID
+and returns them in request order. Chain interpretation, canonical
 checks and the direct RocksDB reader remain in that chain adapter.
 These source policies do not identify the release currently deployed.
 
@@ -106,13 +151,11 @@ These source policies do not identify the release currently deployed.
 | Parameter | Recent | Archive |
 |---|---|---|
 | Initial range | From the start of the archive shard open six calendar months before the pinned anchor time | Genesis through block before recent range, in sealed full shards |
-| Selected profile | `recent-4k-8k` | `archive-wide` |
-| Directory/page rows | 4096 / 8192 | 32768 / 65536 |
-| Row bytes; inline events | 4096; 2 | 4096; 2 |
-| V10 seal target:capacity (directory bytes) | `14366428:16760832` | `114931420:134086656` |
-| V10 absolute script target:capacity | `203630:237568` | `1629038:1900544` |
-| Page-row target:capacity | `7936:8192` | `63488:65536` |
-| Workers | 2 full recent replicas | 1 static owner holding every archive shard (0–76) |
+| Selected profile | `decoupled-2k-8k` | `decoupled-32k-32k` |
+| Directory / page rows | 2,048 / 8,192 | 32,768 / 32,768 |
+| Bytes per row | 4,096 | 4,096 |
+| Inline events per entry | 2 | 2 |
+| Workers | 2 full recent replicas | 1 static owner holding every archive shard |
 | Host target | 4 vCPU / 8 GiB | 8 vCPU / 64 GiB, memory optimized (`m-8vcpu-64gb`) |
 | Runtime cache (RAM) | 5 GiB = 5368709120 bytes | 48 GiB = 51539607552 bytes |
 | Runtime cache (disk limit) | 10 GiB = 10737418240 bytes | 96 GiB = 103079215104 bytes |
@@ -179,65 +222,10 @@ scaler. The schema recipe does not manage the actuator's units, so a rollback
 would leave an actuator pointed at the wrong schema. Keep the actuator disabled
 and the scaler in `observe` until the recipe covers the actuator.
 
-## Geometry and schema cutovers
-
-Use `recent-4k-8k` (4096 directory / 8192 page rows) for the recent tier and
-`archive-wide` for archive. `recent-4k` continues to mean 4096 / 4096; do not
-change an existing profile's meaning. The v10 targets above derive from
-`SealPolicy::for_geometry` plus the directory-byte limit: reserve one seventh
-of directory bytes and one thirty-second of page rows. The absolute script
-limit is independent; reaching it is not proof that variable entries fit.
-
-The compact schema reuses the unchanged version-2 journal at
-`/srv/zakura/transparent-event-data-v2`. Publish into a separate lineage, with
-matching clients and a new pending-page context; never reinterpret v9 bytes or
-resume its pending pages against new shard identifiers. Actual-table native
-correctness certificates and public recovery checks are required in addition
-to the storage census. [Status](status.md) records the SSH v10 rollout.
-
-A schema cutover runs the fixed-publication rollout with
-`TRANSPARENT_SCHEMA_CUTOVER=true` and `TRANSPARENT_DEFER_PUBLIC_VERIFY=true`,
-then the publisher deployment in shadow and activate. Public metadata is
-withdrawn during the switch. Keep schema caches separate using
-`TRANSPARENT_RUNTIME_CACHE_DIR`; later deployments preserve the installed path.
-The old live collector must not prune the candidate cache, and the new collector
-must not prune rollback data. Preserve the old publication root, active records,
-units, binaries and cache outside the new collector's namespace.
-
-Place the initial publication within the live publication's writable parent,
-or verify equivalent hard-link behavior inside the controller's systemd sandbox.
-A read-only source mount can make hard linking fail and silently cause a full
-copy on each revision. Measure free space on the actual target filesystem,
-including resolved symlinks, before allocating the candidate and rollback copies.
-
-Do not publish `archive-32k` as the selected target: uniform-chain evidence favors `archive-wide`. Preserve the tested registry entry for compatibility/research. Geometry fallback is an explicit decision with re-census, storage, client and capacity review; never silently rewrite an already published profile.
-
-### Schema v12 to v13 direct cutover
-
-`transparent-shard-v13` changes packed event flags (`FLAG_PQ`) and uses the version-4 event journal (`key_kind || key_len || key_bytes`). Earlier `v12` shard bytes and `v2`/`v3` journals are refused rather than converted in place.
-
-Because `pirctl check <component> <sha>` (`pir-deploy --dry-run`) runs the candidate release's bundled `pir-probe` (`quality-canary --fixture fixtures/transparent-history.json`) against the **currently serving** service while `pirctl verify <component>` runs it against the **restarted** service—and `quality-canary` requires exact schema and manifest-revision agreement—a `v12` fixture fails post-restart verification on `v13`, whereas a `v13` fixture fails `pirctl check` against a still-serving `v12` query server. Use this fleet-level direct cutover sequence (and rehearse a failed verification and rollback on staging first):
-
-1. **Preserve `v12` state and confirm baseline.** Keep the running `v12` event journal(s), `v12` publication root, query-server `shard_dir`/cache directories, config files, and the checked-in `v12` `tools/deploy/probe/transparent-history.json` untouched while the fleet serves `v12`. Verify the live `v12` fleet with `pir-deploy status` and `pir-deploy --dry-run all <current-v12-sha>`. Note: serving `v13` in-place under `/v2/` breaks `v12` wallets (`manifest.rs` enforces exact schema equality); confirm that client upgrade/cutover is coordinated (or serve `v13` under a new API prefix per `docs/transparent/architecture.md#api-versions`).
-2. **Prepare `v4` journals and build the initial `v13` publication offline.** On a fresh sibling layout (leaving the live `v12` publisher advancing uninterrupted), build the `v13` `pir-publisher` binary with `--features transparent-history,transparent-detail,rocksdb-reader` (note: `ingest-events` requires `rocksdb-reader`, which is not enabled in the default release binary, and an archive Zakura DB `v35` at `state/v35/mainnet`). Re-ingest fresh `v4` event journal(s) explicitly from `--start-height 0` (`ingest-events` otherwise defaults to `3_428_143`, which History refuses at startup) for History (`data_dir`) and—when Transaction Details is enabled alongside History—for Transaction Details with `--txid-display` (a separate multi-hour ingest; `tx_detail` opens its own journal and refuses `v2`/`v3`, and `--breaking` does not automatically roll the `txid` group). Build the initial sealed `v13` publication into a **fresh** sibling directory (do not pass a `v12` `--previous` directory; `publication.rs` rejects any reused manifest whose schema != `transparent-shard-v13`) with both decoupled geometries (`decoupled-32k-32k` archive and `decoupled-2k-8k` recent plus `--recent-from` cutoff) so all four `(geometry, table)` probe groups exist. Verify that every sealed shard's `<manifest_digest>/manifest.json` reports `"schema": "transparent-shard-v13"` (`shards.json` itself has no `schema` field).
-3. **Export, validate, and commit the `v13` probe fixture before fleet rollout.** Run `activity-query-fixture.py` directly against that offline sealed `v13` publication directory (`--out` uses exclusive create):
-   `python3 tools/transparent/scripts/activity-query-fixture.py --shard-dir <initial-v13-publication> --out /tmp/transparent-history-v13.json`
-   Select representative sealed entries covering all four `(geometry, table)` groups (`decoupled-32k-32k` and `decoupled-2k-8k`, `directory` and `pages-*`) into `tools/deploy/probe/transparent-history.json`, and validate four-group coverage, map consistency, and canonical node anchor before building the release:
-   `python3 tools/enhance/scripts/transparent-canary-pins.py --fixture tools/deploy/probe/transparent-history.json --shard-map <initial-v13-publication>/shards.json --rpc-url <rpc-url> --cookie <cookie>`
-   Commit the validated `v13` fixture and publish the cutover release (`<v13-probe-sha>`). **Do not deploy other products from a `v13` SHA while `transparent-history.json` is still `v12`**: `pir-deploy`'s final `public_probe` runs `quality-canary`, which fails against both `v12` and `v13` servers when the bundled fixture schema mismatches the compiled `v13` binary.
-4. **Cut over the fleet under the deploy lease.**
-   - Before switching, validate the staged `v13` publisher and query-server configs (`pir-publisher --config ... --check` and `pir-query-server --config ... --check`) pointing at the fresh `v4` journal(s), fresh `v13` `publication_root`/`initial_publication`, and fresh `v13` `shard_dir`/cache paths while keeping timestamped backups of all `v12` configs. Do not run `pir-deploy --dry-run` with `<v13-probe-sha>` against the live `v12` fleet (`pirctl check` probes `v12` with the `v13` fixture and fails on schema mismatch).
-   - Quiesce Transparent query pollers before switching publication generations (in either direction) so a `v13` query server cannot observe and persist a `v12` publisher's higher distribution revision in its `v13` state directory. Ensure each query host's `pirctl` `probe=` target addresses that host's local listener (not a shared router still backed by un-upgraded `v12` peers), and roll archive-capable hosts before dependent recent-only hosts.
-   - Note that `pirctl deploy <component> <sha>`'s automatic rollback switches only the release symlink and restarts the unit while leaving external config and data paths unchanged—so a failed verification after editing configs in place can restart the `v12` binary against `v13` paths. Keep `v12` configs backed up and handle any failed cutover through the coordinated rollback in Step 6.
-   - Switch publisher and query-server configs to the staged `v13` configs and run the coordinated fleet cutover under the deploy lease:
-     `pir-deploy --cold product transparent <v13-probe-sha> --breaking` (or `pir-deploy --cold all <v13-probe-sha>`).
-     Non-dry-run `pir-deploy` holds the fleet lease, skips `pirctl check`, rolls `publisher` first and then `unified` + `transparent` query hosts with post-restart `pirctl verify` against the `v13` probe, and finishes with `public_probe` against the `v13` public endpoints.
-5. **Verify all four geometry/table groups and retarget monitoring.** Run:
-   `quality-canary --url <v13-origin> --fixture tools/deploy/probe/transparent-history.json --fixture-sha256 "$(sha256sum tools/deploy/probe/transparent-history.json | cut -d' ' -f1)" --all --skip-chain-check`
-   (`--all` queries every table present in the fixture; Step 3's `transparent-canary-pins.py` check guarantees all four groups are present.) Retarget `pir-monitor` / APM canary pins using `retarget-transparent-quality.py` (see `docs/enhance/observability-alerting.md`) so the independent canary does not fail against `v13`. Every subsequent deploy on `v13` uses the standard `pir-deploy --dry-run` → `pir-deploy` flow.
-6. **Coordinated rollback to `v12` (valid only before PQ activity enters the served range).** Once NU8 PQ transparent transactions are mined in the served chain range, `v12` cannot index PQ events (even if legacy probes still pass)—after that boundary, recover forward on `v13` or withdraw History service rather than rolling back to `v12`. Before PQ activation: never run `pirctl rollback <component>` alone after a failed cutover. First **stop/quiesce `v13` query servers** (so they cannot persist the restored `v12` publisher's distribution revision into `v13` state), restore the preserved `v12` publisher and query-server configs (pointing back at the preserved `v12` journals, publication root, and `shard_dir`/cache paths), then deploy the explicit preserved `v12` release SHA under the fleet lease (`pir-deploy --cold product transparent <v12-sha> --breaking` or `pir-deploy --cold all <v12-sha>`), forcing a restart of affected units even if the binary SHA already matches.
-
 ## Sizing and availability
+
+Recheck storage and resident memory against the first v13 census before launch.
+The following measurements cover earlier layouts.
 
 Uniform full-chain `archive-wide` evidence is 162 shards and 57.1 decimal GB plaintext. Applying measured c-8 per-shard RSS gives approximately 93.2 GiB prepared residency, or 81 shards / 46.6 GiB per half. This is a sizing proxy, not the mixed-tier census. The mixed-tier archive is 77 shards (0–76). A single-owner prototype on 2026-09-29 reserved 41.35 GiB of its 48 GiB cache for all of them at planning headroom 0.05 (the live adapter's; 0.15 refuses it), with about 36 GiB resident. One owner therefore holds the whole archive: 48 GiB runtime cache in RAM, 96 GiB on disk, `MemoryMax` 56G, `MemoryHigh` 48 GiB, one build slot. In production (`transparent-pir-archive-03`, worker `a704616c`) it runs at 34.1 GiB RSS with 52% of host memory available, and at about 20 archive queries/s uses 1.4 of 8 cores and 12% of its query slots, with the same per-query evaluation time (about 11 ms) as the two-owner split ([evidence](https://github.com/valargroup/wallet-pir/blob/c00c2101e85fb9518ef8509f4478ed097ce49814/evidence/transparent/archive-consolidation-2026-09-29/README.md)).
 
@@ -349,11 +337,8 @@ durations.
 5. Canary real wallet recovery, tail republishing and outage handling, then expand only after workload gates pass. Record actual deployment state and measurement artifacts.
 6. Roll back binary, publication and routing together. Preserve the previously valid revision/coverage relationship; a wallet must explicitly recover from an incompatible or lower anchor rather than silently accept it.
 
-The standalone filter deployment workflow and its installer have been removed.
-They targeted the superseded standalone deployment; current v12 publication and
-filter authority are managed together. Use the [operator guide](../operations.md)
-and the product's reviewed deployment procedure. Retained source revisions and
-artifacts remain the source for historical rollback; this cleanup changes no host.
+The v13 publisher manages publication and filter authority together.
+Use the [operator guide](../operations.md) for subsequent releases.
 
 ## Runtime persistence and deployment identity
 
@@ -501,7 +486,20 @@ meaning. Resume a genesis journal with `start_height=0` and `state_dir` set.
 
 Historical reports mention Terraform state drift, unintended transparent-spend provisioning, SSH firewall drift, volume lookup mismatch and stale SSH host keys. Re-verify these as preflight findings rather than blindly following archived repair commands. Inspect the saved plan and protect the shared node/volume and Enhance services.
 
-Freeze the initial cutoff for the pilot. `shard-cutoff` derives it: the cutoff time is the anchor block's header time minus six calendar months, day clamped to the target month's last day, time of day kept; the cutoff height is one more than the highest height whose header time is before the cutoff time, which is well defined under non-monotone block times and is proved final by eleven consecutive blocks at or after it. That is the calendar height. The recorded cutoff moves back from it to the first height of the archive shard still open there, found by replaying the journal through the archive geometry's sealer (`--archive-geometry`, default `archive-wide`), or stays at the calendar height when the last block before it sealed a shard. Every archive shard is therefore sealed by a threshold, none is cut short at the tier change, and the recent tier covers at least six calendar months. The live v11 publication predates this rule: its recorded cutoff 3289805 is the calendar height and left shard 81 part-filled, so re-deriving it with the current tool gives a different height. The inventory action of the backfill workflow records the height, hashes and times in `cutoff.json`; a publish passes the recorded height back and the tool refuses a disagreement. Do not use approximate block counts as calendar time.
+`shard-cutoff` subtracts six calendar months from the anchor's header time.
+It keeps the time of day and clamps the day to the target month's last day.
+The calendar height follows the last block whose timestamp precedes the cutoff.
+The tool checks eleven consecutive blocks at or after the cutoff time to
+account for non-monotone block times.
+
+The tool replays the archive sealer with `--archive-geometry decoupled-32k-32k`.
+If a shard remains open at the calendar boundary, the recent tier starts at
+that shard's first height. Otherwise it starts at the calendar height.
+This keeps every archive shard sealed and gives the recent tier at least six
+calendar months. Retain the inventory workflow's `cutoff.json` and pass its
+cutoff height to the publication workflow. The workflow checks the derivation
+before publication. The historical v11 publication used the calendar height
+3,289,805 and left shard 81 part-filled. Its cutoff predates this rule.
 
 Old recent shards keep their geometry within the publication lineage until a declared re-cut replaces them. They can move to archive ownership after verified copying and routing handoff. Budget their actual growth; the previous 6.5 GiB/year figure is an extrapolation, not a retention guarantee. Re-cutting sealed recent shards into wider archive shards is possible only as a [declared re-cut](architecture.md#declared-re-cuts): the map names every entry it replaced, and wallets that read declarations keep the history they hold. No publisher builds re-cut maps yet, and production must not be re-cut until every client in use reads declarations; the publisher work is open in [remaining work](remaining-work.md).
 
@@ -798,732 +796,13 @@ history, guardrail and independent-canary configuration. Metrics stay on private
 service endpoints or loopback Caddy admin; no public metrics route is introduced.
 
 Worker binary upgrades coordinate the continuous load through
-`transparent-binary-*` ([binary upgrades](#binary-upgrades-of-the-current-v12-history-and-4k8-display-fleets)).
+`transparent-binary-*` ([binary upgrades](#binary-upgrades-for-v13-history-and-4k8-display)).
 The existing six-hour / 300-block and full-fleet observation gates are unchanged.
 
-## Activity metadata v3/v11 prototype and cutover
-
-The candidate journal and publication share the 250 GiB XFS coordinator volume
-at `/srv/transparent-activity`. V10 data, binaries, units, active records and caches
-remain outside that namespace. Prototype data covers only blocks 3499739–3500738;
-it cannot replace the complete canonical publication.
-
-The prototype shard service is loopback port 8192, with CPU quota 400%, 8 GiB
-process memory, no swap, 4 GiB runtime reservation, 8 GiB disk-cache limit and
-1 build / 4 query slots. Release-fast artifacts are disposable prototype artifacts.
-The frozen candidate repeats metadata on events and uses unchanged 4096-byte PIR
-rows and registry geometries. Recalculate shard occupancy from actual v11 encoded
-bytes; v10 capacity arithmetic does not establish a v11 capacity benefit.
-
-Genesis ingestion uses the RocksDB secondary reader, journal v3, fixed anchor
-3500738, four workers, CPU quota 400%, a 16 GiB memory ceiling and no swap.
-The current owner is `transparent-activity-full-ingest-release-a1c4b809`, using
-the immutable, checksum-verified fat-LTO release binary; its independent oracle
-and uncached journal comparison passed before checkpoint handoff.
-The ceiling includes RocksDB file cache; the initial 6 GiB limit caused direct
-reclaim despite roughly 89% available host memory. Its dedicated health guard retains
-source SHA, executable hash, PID/unit, checkpoint and terminal result, sampling
-memory and disk every five seconds. Stop candidate ingestion at less than 20%
-available memory or disk, or an unexpected process replacement. Independent
-chain comparisons and a complete publication remain separate acceptance gates.
-
-Build in the persistent coordinator lane with sequential Cargo writers, a 12 GiB
-memory ceiling, no swap and low CPU/I/O priority. Compress immutable source exports
-before SSH transfer. Production binaries require the fat-LTO `release` profile,
-executable checksums verified after transfer, compiler/profile/dependency provenance,
-and matching publication identities and native certificates.
-
-The publisher shadow installer accepts `--publication-root`. For v11, use
-`/srv/transparent-activity/full-v11/publications` alongside
-`--data-dir /srv/transparent-activity/full-v3/journal` and an initial publication
-inside that publication parent. The installer renders sandbox write paths for
-those exact locations and the initial source, retaining `ProtectSystem=strict`.
-Verify hard-link behavior under the resulting unit before activation.
-
-For canonical cutover, coordinate with publication/deployment owners, take the
-existing deployment lock and put the scaler in observe mode. Pause maintenance
-load, withdraw metadata at both public origins, stage the complete fleet assignment,
-prewarm workers, align public filter and shard origins, verify accepted anchors,
-setup and directory/page answers, then reopen. Verify schema-separated caches and
-hard links inside the publisher sandbox. Resume canonical 5-QPS traffic only with
-updated fixtures and worker pins. The paused quality supervisor remains inactive;
-new quality alerts remain in shadow. Restore the coherent v10 fleet and origins
-before reopening if a cutover gate fails; migrated clients need compatible readers.
-
-The loaded prototype and early production cutover do not establish qualification.
-Preserve the final six-hour/300-block freshness window, three sustained 60-minute
-runs at each of 8/20/40 wallets, every failed or incomplete attempt, lifecycle faults,
-and rollback/redeploy gates in the approved activity metadata plan. Supported
-completed-sync demand is at most 50% of measured sustainable throughput.
-
-### Guarded schema operation API
-
-Schema changes, including source staging and unit changes, run through
-`tools/scripts/wallet-pir-deploy.py`; binary releases use `pir-deploy`. The wrapper's
-`schema-plan`, `schema-preflight`, `schema-deploy`, `schema-status` and
-`schema-rollback` commands coordinate a checksum-bound recipe on the inventory's
-pinned root coordinator under `/run/lock/wallet-pir-production.lock`.
-Use the same `--inventory` and the private coordinator state directory
-`/srv/transparent-activity/ops/schema` for every command. Production schema
-transactions refuse a different state directory: generic deployment and source
-bootstrap check this durable ownership fence under the production lock. Plan and
-preflight precede deployment; `schema-deploy --recipe FILE
---expect-recipe-sha256 HASH` requires the digest printed by the reviewed plan.
-Status reports the durable journal state, and must be paired with live canonical
-checks. After deployment the CLI prints status and a complete rollback command.
-
-Recipe version 1 pins the native source SHA, publication SHA-256, forward inputs
-and separately retained rollback inputs. Each input is an absolute regular file
-with a SHA-256 checksum. Commands invoke those bound executables or bound scripts
-through Python/Bash, without inline interpreter programs. Recipes contain no
-credentials; phase programs read runtime credentials without printing them.
-Preflight commands and verification phases must be read-only.
-
-The forward phases are `preserve-v10`, `maintenance`, `stage-v11`,
-`activate-prewarm`, `align-origins`, `verify-canonical`, `resume-load` and
-`verify-service`. The recovery phases are `withdraw-origins`, `restore-v10`,
-`verify-rollback`, `reopen-v10` and `verify-service`, with a combined deadline of
-at most 900 seconds. Programs must be idempotent after partial execution,
-including a partially completed predecessor backup. They must reject an
-incomplete backup before withdrawal and preserve separate v10 data and caches.
-Verification must fail before reopening when the restored service is incoherent.
-
-The wrapper records phase intent before side effects, rechecks input hashes and
-the lock between phases, and retains private journals and phase logs. Child
-programs receive the lock descriptors through `pass_fds` and
-`WALLET_PIR_PRODUCTION_LOCK_FDS`; they must preserve them in any descendant that
-can mutate production. A nonzero phase exit triggers coherent recovery while
-the lock is held. Timeout, interruption or lock loss require reconciliation and
-explicit recovery, so a possibly live descendant cannot race an automatic
-rollback. An unfinished transaction blocks a new deployment.
-
-This API is an implemented coordination boundary. The actual production recipe,
-trusted phase programs, complete publication and live acceptance checks must be
-prepared and verified before deployment.
-
-### Coordinated product service phases
-
-`schema-input-service-{plan,preflight,stage,status,reconcile}` retains the twelve
-reviewed coordinator inputs before preparing a product recipe: controller,
-fleet, roster, fixture, worker pins, observe policy and the six product units.
-The checksum-bound request contains `version=1`, `source_sha`,
-`release_result_sha256`, `attempt` and a closed `files` object of UTF-8 bytes.
-Run plan/preflight first; stage requires `--expect-plan-sha256`. It uses the
-same coordinator production lock, ownership fence, atomic private bundle and
-explicit partial-output reconciliation as assignment preparation. All output
-remains under `/srv/transparent-activity/full-v11/inputs/<requestSHA>`; no unit,
-configuration, credential, active record or routing is installed at this step.
-
-The receiver checks the completed publication/release identities, its actual
-cutoff/profile, separate v11 controller/fleet/control/cache paths, portable
-worker pins, observe policy, all four traffic groups and immutable script
-commands. Requests are bounded to 8 MiB, with 2 MiB reserved per fixture and
-256 KiB per other file. Full product preflight still verifies actual host
-inputs, recovery samples and all independent release reports before maintenance.
-`activity-query-fixture.py --out -` exports the exact sealed-table row fixture
-to stdout, keeping read-only preparation free of host output files; its digest
-summary goes to stderr. Include provisional rows only for frozen disposable
-prototype workloads.
-
-`schema-product-recipe --spec FILE --spec-sha256 HASH` constructs the complete
-ordered forward/recovery recipe from a reviewed private product specification.
-Retain its exact JSON, then run `schema-plan`, `schema-preflight` and
-`schema-deploy` with that recipe. This constructs service transitions; it does
-not prepare missing native artifacts or worker publication bytes. Product
-preflight refuses until those immutable inputs exist on every pinned host and
-the full-publication artifact, native-certificate, independent-chain-oracle and
-comprehensive-CI gate reports match the frozen native source and publication.
-No report may be generated merely to satisfy this shape; retain and review its
-independent raw inputs before binding it into the specification.
-
-The specification includes one coordinator, one router and every assigned
-worker, with distinct machine pins, complete host baseline/install plans, a
-routing plan, the native assignment, and checksummed load/scaler inputs. Host
-and routing templates permit `{transaction}` only in the transaction identity
-and its prescribed rollback root. Commands, install targets and arbitrary JSON
-strings are never interpolated. Runtime phases bind the actual schema journal
-ID and require its current durable phase intent and the spec digest. They cannot
-be called as free-standing host mutations.
-
-The coordinator captures original service states before stopping writers, then
-captures router and warm workers before withdrawing both metadata origins.
-It stages all workers, installs the coordinator and seeds separate v11 worker
-active records, controller activation, native assignment/request/desired/active
-fleet records and `maintenance=true` before any restart. All workers must warm
-and prove identity before authority startup. The measured certificate report retains each table's exact public-setup hash.
-After every worker is warm, the coordinator reads every assigned setup on every
-replica, checks its shard/revision/table/segment/count identity, decodes its bytes
-and compares their SHA-256 with those measured bindings. Missing, duplicate or
-changed certificate coverage refuses authority startup; private receipts retain
-all comparisons. Both recovery samples must bind every worker executable, and
-candidate pins must equal the reviewed host plans before maintenance.
-The filter, controller, fleet,
-scaler and load units must refer to the reviewed v11 paths. The scaler uses an
-observe-only policy; load uses the retained fat-LTO rate client, exact worker
-pins and a fixture covering all four recent/archive directory/page groups.
-The source load supervisor now stops on memory or disk headroom below 20%,
-including actual worker publication, coordinator candidate and chain disks.
-Existing production load continues using its installed predecessor until cutover.
-
-Private real HTTP/SQLite proof precedes reopening. A hard-link probe enters the
-**running installed publisher's mount namespace**, checks its running executable
-and root identity, links the immutable candidate map on its publication
-filesystem and removes the probe link. Canonical HTTPS recovery must pass before
-load/scaler startup. Recovery restores all workers and coordinator, verifies old
-anchors and exact recovery, restores the original router Caddy bytes while the
-coordinator remains guarded, then reopens and resumes only previously active
-predecessor load/scaler units. Generated recovery phases reserve 740 seconds;
-the outer runner enforces the total deadline and never lowers acceptance gates.
-
-Remote `schema-host-run`, `schema-host-status` and `schema-host-reconcile` are
-internal wrapper commands. The coordinator retains its FD in the local SSH
-process; each remote root actor acquires its **own** pinned host production lock.
-Closed request/plan hashes bind its durable private intent, PID and result.
-No persistent SSH master is created. Parallel worker calls always join all
-outcomes. A lost or unstructured reply, remote timeout or exit 75 leaves the
-coordinator interrupted; exit 75 propagates through the runner rather than
-triggering automatic rollback. Inspect the exact retained request on that host,
-use status, reconcile under its lock only after surviving descendants release
-it, then run explicit schema recovery. A request with a retained result is never
-silently repeated. Partial baselines and capture intents require explicit
-reconciliation; they cannot authorize reopening or be overwritten.
-
-These programs have local process, ordering and failure-injection tests. Actual
-SSH descendant qualification, immutable worker input staging, reviewed live
-plans, complete release gates and a production transaction remain prerequisites;
-source implementation is not evidence of a successful cutover or rollback.
-
-### Immutable v11 worker input staging
-
-After the owned full-publication preparation terminates successfully, stage the
-reviewed operations export on the coordinator. The coordinator can then use
-`schema-source-{plan,preflight,stage,status,reconcile} --host HOST` with its pinned-host
-inventory to stage the same export on each router/worker. This form runs only
-as root on the pinned coordinator, holds its production lock through SSH and
-makes the remote helper acquire its own host lock. New source staging retains
-the exact export at `/srv/transparent-activity/ops/staging/<SHA>.tar.gz` for this
-step; older receipts without a retained archive are preserved as recorded.
-Persistent SSH masters are disabled. Preserve earlier sources and receipts.
-
-`schema-input-prepare-{plan,preflight,stage,status,reconcile}` prepares the
-concrete native assignment and worker units on the pinned root coordinator.
-Provide `--request FILE --request-sha256 HASH`; stage additionally requires
-`--expect-plan-sha256 HASH` from the reviewed plan. The closed private request
-binds the operations source, frozen release receipt, review time, attempt and
-complete worker identities, roles, VPC upstreams, cache budgets and predecessor
-unit bytes. At least two recent replicas and one archive owner are required.
-Preflight rechecks every running peer's fragment and refuses drop-ins or pending
-unit reloads until reviewed. It uses the completed publication's actual cutoff
-and the native planner with 15% assignment headroom. Plan uses disposable private
-tmpfs scratch; it leaves no retained candidate or owner. Only native provenance
-time is normalized to the request's review time for deterministic plan hashes;
-native placement and identities are preserved and checked again by `shard-assign
-check`. Stage repeats the plan under the lock, retaining inherited descriptors
-through preflight and native children, then atomically retains assignment,
-roster, inventory and units as mode 0400 under
-`/srv/transparent-activity/full-v11/inputs/<request SHA>`. This changes no live
-units or records. Failed/unknown owners fence other mutations and require explicit
-reconciliation, preserving partial output in a same-filesystem abandoned directory.
-
-Publication file and protocol identities are separate. The full publication's
-file SHA is `34e3ebe3...`; native Serde's compact served-map SHA is `fd4dcadb...`.
-Immutable worker directories and file checks use the former; native assignment,
-active records, readiness and fleet/controller activation use the latter. Host
-worker plans bind both `map_file_sha256` and `map_sha256`. The protocol serializer
-rejects unsupported fields/types and matches the independently retained native
-verifier's served digest. Do not replace an immutable file merely to make these
-identities equal. The existing 48 GiB archive cache budget is supported by input
-requests; the bounded maximum is 64 GiB, with the unchanged native admission and
-20% host memory/disk gates.
-
-`schema-input-build --host HOST --worker-id ID --source-sha REV --assignment FILE
---unit FILE --release-result-sha256 HASH --cache-bytes BYTES` renders a private
-request from the completed full publication and frozen 18-artifact release.
-Native `shard-assign files` selects all manifests/filters and the assigned shard
-directories; the renderer expands those directories into exact files. It also
-includes the complete assignment, two retained worker executables and reviewed
-worker unit. Retain the request JSON with a final newline and its canonical JSON
-SHA-256, which is printed by the subsequent plan. Host aliases and native worker
-IDs may differ. Requests are limited to 65536 files, 192 GiB and an 8 MiB header.
-
-Use the staged wrapper with `--inventory FILE` and the same
-`--host HOST --request FILE --request-sha256 HASH` for
-`schema-input-plan`, `schema-input-preflight`, `schema-input-stage` and
-`schema-input-status`. Plan rechecks the native file list, full publication and
-release identities; preflight checks the remote pinned source/machine, free
-candidate namespace, memory and disk reserve before a byte is sent. Stage
-repeats these checks under the coordinator lock. The pinned receiver journals
-intent, owns its host lock and streams exactly the declared bytes in 1 MiB
-chunks without a temporary whole-publication archive. It rejects truncation,
-extra bytes, links, duplicates, traversal, file/directory collisions and changed
-hashes/sizes/modes. Available memory and disk must stay at least 20%; initial disk
-reserve includes the entire incoming candidate. Raw receiver health, transfer
-counts and the native verifier's PID/log/result are retained privately.
-
-Each complete candidate is renamed on its original filesystem into
-`/srv/transparent-pir/v11/publications/<map SHA>`. Prepared binaries and unit are
-as flat `.input-*` files, for the later reviewed host install plan. Native
-`--verify-only` checks the assignment and requested cache budget before the
-completed receipt; later product preflight checks the actual reviewed unit
-configuration again. This changes no live executable, unit, controller active
-record, runtime cache or public route. File preparation is not warm service,
-canonical recovery or qualification.
-
-An interrupted or failed receiver remains fenced. Both the coordinator and
-remote host retain the exact request SHA, original PID, private request and
-result. Uncertain SSH replies return exit 75 and never authorize automatic
-retry. Generic deployment, source staging, publication start and schema deploy
-check these owners even when no schema journal exists. Inspect status, then run
-`schema-input-reconcile` with the exact request under both locks. A remotely
-completed, reverified candidate can be acknowledged; a failed/partial candidate
-is displaced into an `.abandoned-<request SHA>` namespace on its original
-filesystem. Evidence is preserved. A new attempt requires an explicitly rendered
-request with a higher `--attempt` and a new checksum; old requests never replay.
-Actual SSH surviving-descendant qualification and production lifecycle exercises
-remain separate acceptance gates.
-
-### Immutable operation source staging over SSH
-
-The wrapper's `schema-source-plan`, `schema-source-preflight`,
-`schema-source-stage`, `schema-source-status` and `schema-source-reconcile` commands bootstrap reviewed
-operation sources on the coordinator. They require a remote-lock inventory with
-the coordinator's machine ID pinned in its host entry, exact `--source-sha` and
-`--sha256` identities, `--attempt N` (1–100), and `--archive FILE` except for status or reconciliation. Create the archive
-with `git archive --format=tar.gz` from that exact commit, exporting
-`tools/scripts`, `tools/lib`, `tools/deploy`, `tools/infra`, `tools/receiver`,
-`tools/transparent`, `tools/enhance`, `tools/ci` and `tools/dev`. Candidate archive
-transfer and preparation refuse a source whose receipt lacks `tools/ci/release.py`. This contains the
-operation dependencies without historical evidence bundles. The reviewed
-operations export at `56b67ba0` was 536659 bytes; its whole-tree archive was
-81439424 bytes and exceeded the 64 MiB transfer limit. The client now rejects
-an oversized archive before hashing or making an SSH request. Run plan and preflight
-before stage; stage also repeats preflight. The helper receives the archive and
-performs every write in the same root process holding the production lock.
-It does not depend on a separate SSH lock process surviving the transfer.
-
-Source staging and candidate upload use the closed bootstrap survey in
-`activity_bootstrap_fleet.py`. It verifies the immutable retained full-v11
-inventory by its physical file hash and the existing `4c85b6c2` runtime receipt
-before importing its pinned SSH transport in an isolated package namespace.
-That receipt check accepts exactly one recorded deviation: the txid display
-router hook (committed 2026-10-06) replaced
-`tools/transparent/scripts/transparent-live-fleet.py` in that tree in place, from
-`f3df5c53…` (git `4c85b6c2`) to `35b6b436…` (git `d191f86b`), and the receipt
-still records the original. Any other file, or either adapter's bytes
-restored or changed again, still refuses. The runtime never imports the adapter.
-There are exactly five named hosts with their reviewed machine pins. The survey
-uses the shared bounded owner reader across schema, host-action, input and source
-receipts, then associates live processes and descendants. It preserves the
-existing baseline list plus the exact ancillary reader described below. A
-service name alone does not authorize an exception.
-
-The installed replica reconciler (`transparent-live-fleet.py` from `4c85b6c2`)
-runs `shard-control` on workers over SSH; there it lives in an SSH session scope,
-not a baseline unit, and its operation (stdin) is not observable, so it is never
-treated as read-only. `tools/lib/wallet_pir_ops/control_attribution.py`, embedded
-with the survey, attributes ownership only. A worker reports a control as pending
-only for an exact chain: the fixed argv (SHA-256 `c5827d6f…`) and pinned
-executable bytes (`9208555a…`, the portable worker pin production runs since
-2026-10-09), root's login shell
-running exactly the reconciler's `-c` command as its session leader with no other
-child, an sshd session process in the same root `session-N.scope` holding exactly
-one established TCP connection, and stable start ticks. Everything else stays
-unattributed. Candidates come from the same complete process scan used by the
-ownership survey, rather than an earlier PID listing. Before each worker survey and after a reply with pending controls,
-the coordinating survey snapshots the reconciler: unit active, pinned fragment
-`869e2606…`, no drop-ins, main argv equal to the fragment's literal `ExecStart`,
-pinned script `35b6b436…` (the router hook's in-place replacement) at the
-`4c85b6c2` source path
-(`/srv/transparent-activity/ops/sources/<full-source-sha>/ops/transparent/scripts/transparent-live-fleet.py`),
-with the exact `/usr/bin/python3 -B` prefix and resolved interpreter executable,
-unchanged since the main process started, and direct
-`ssh` children with the exact unmultiplexed control argv. A pending control passes
-only if one such snapshot shows a client holding exactly the reverse connection,
-one control per client; both snapshots are retained beside the raw reply before
-any refusal. An address, key, name or argv alone never admits anything. Controls
-carried by a shared `transparent-control-sessions` master, controls whose client
-has exited (for example after the reconciler's preparation timeout), and any host
-checking only itself, including worker source staging, still refuse. A changed
-reconciler fragment or script, or a new worker `shard-control`, requires reviewing
-new pins. Qualification owner surveys do not use this attribution and still
-refuse such controls.
-
-A locked bootstrap run retains every raw reply and attribution snapshot under
-`input-staging/fleet-surveys/<request>/<nonce>/<host>[.attribution].json`.
-Those replies list what the survey observed, with PIDs, start ticks, sessions
-and cgroups: baseline services, the verified prototype and canonical load and
-its native child, controls and reconciler clients. A retained survey is
-forensic evidence, not ownership. The bootstrap survey still reads, bounds,
-hashes and parses every file, and refuses links and malformed JSON. Its
-`evidence` recognizer, `activity_bootstrap_fleet.retained`, accepts a file
-whole, and only when all of these hold:
-
-- It is in the input-staging namespace at exactly that path, with no
-  directory before or after it, and the host is one of the five pinned hosts.
-- A reply binding names that request, nonce and host, and its machine is
-  that host's pin.
-- A reply has exactly the shape `local` writes. That means the `observe` keys
-  plus the bootstrap keys, the same bounds, classes, baseline, namespaces and
-  inventory pin, and counts that agree with listings holding only retained
-  summary fields. Its ancillary proof must have exactly its written keys and
-  the current pins, checked at its own observation time, and its controls
-  must agree with `pending`.
-- An attribution is a worker's two snapshots in the exact shape `authority`
-  writes, with the pinned reconciler fragment and script.
-
-A recognized reply contributes only its lock holders, bound to its boot. Every
-other file is walked as before, and every PID it names is a reference. That
-includes each durable owner record: the lease or upload owner, with its fleet
-proof `owner` and any embedded `result` or `surveys`, completed or not. Its
-top-level identity, sessions, groups, cgroups, start windows and descendants
-stay in force. Misplaced, edited or partial replies are walked the same way.
-
-Recognized replies hide nothing a survey needs. A process a reply lists as
-associated was associated through another retained record, which is still
-walked. Unattributed, marked, pending and lock-holding processes are found
-again from the live scan.
-
-Limits: a pin change (bounds, classes, baseline, inventory, ancillary pins or
-reconciler pins) makes older retained replies unrecognized, so later surveys
-refuse again until root reviews that change. The shape and pins match those
-written by every revision from `b82e111b` to `c0f4eee5`; replies from older
-revisions are not recognized. A reply rewritten at its own path into another
-exact shape can hide only PIDs that no other record names. Callers without
-`evidence`, including qualification surveys, still treat every recorded PID as an
-owner and refuse when retained replies name live services.
-Worker replies are checked by control shape, so an executable repin keeps them
-recognized; attribution files holding verified snapshots of an older script pin
-are walked as owner records.
-
-Read-only preflight checks every host without creating a lock or owner.
-Use `schema-source-preflight --private-evidence-file FILE` on the local
-coordinator client to preserve exact bounded wire replies even on refusal.
-The file must be new, with no links in its path; creation precedes transport,
-its final permissions are 0400, and survey contents are never included in the
-refusal message. The remote helper retains at most five one-MiB replies in
-memory, including the reply that fails verification; it writes no host file.
-Truncated or malformed replies remain failure evidence, never clearance.
-Refusal diagnostics identify only a reviewed component, function and line.
-
-Stage first holds the coordinator production lock and persists its request, real
-PID/start/boot identity and latest input fence. Only a new nonce bound to the
-request, complete five-host replies, absence of foreign owners and verified lock
-holder permit archive reception. Raw replies are retained privately before
-refusal; the complete survey has a 300-second ceiling with 60-second remote
-read limits. Worker source staging joins the coordinator's inherited lock,
-receives the compact fresh coordinator proof, acquires its own host lock and
-rechecks local owners. Full read-only preflight evidence is returned separately
-from the bounded forwarded request. Inline source transport is compressed,
-bounded to 512 KiB after decompression and SHA-256 verified before execution;
-the entire SSH command remains below the Linux per-argument ceiling.
-
-Transport timeout, nonzero SSH exit or invalid reply means unknown outcome
-(exit 75). Observe both source receipt and coordinator owner before reconciliation;
-no owner is signalled. Reconciliation requires its exact PID/start/boot to have
-exited and a new locked complete-fleet survey. It retains the original failed
-owner and moves only the matching failed source receipt to its immutable
-abandoned name, preserving partial archive bytes. A new attempt is required.
-Before promotion, the source receiver persists the independently hashed file
-manifest. Recovery verifies that exact file set and any retained archive hash
-before moving an inert failed promotion to an abandoned namespace. A durable
-recovery intent permits resuming after either rename; failed receipts and partial
-archives remain retained. A legacy failed promotion without a pre-promotion
-manifest refuses. Completed source receipts still require full file-set verification.
-
-Sources are retained under `/srv/transparent-activity/ops/sources/<SHA>` with
-private receipts under `/srv/transparent-activity/ops/staging/`. The helper
-verifies the received checksum and Git commit marker, rejects links, special
-files, traversal and duplicates, bounds compressed/expanded data and entry count,
-and enforces disk reserve, 20% disk headroom and 20% available memory. Completed staging is
-idempotent only when every retained source file still matches. Failed or
-interrupted receipts require reconciliation; neither a retry nor a new archive
-may silently overwrite the retained source. Source staging does not activate a
-service, switch a publication or establish canonical validation. Preserve these
-sources and receipts as rollback material.
-Invoke the staged wrapper with `/usr/bin/python3 -B` so imports do not alter its
-verified file set. Schema phase subprocesses also receive
-`PYTHONDONTWRITEBYTECODE=1`; their descendant programs must preserve it.
-
-
-### Schema baseline dependencies
-
-The trusted phase programs can invoke the checksum-bound
-`tools/transparent/scripts/transparent-activity-baseline.py` dependency through the
-schema runner. Its `capture` and `restore` actions require the inherited local
-production-lock descriptor to name `/run/lock/wallet-pir-production.lock` and
-require root. `verify` reads the retained private receipt. Do not invoke mutation
-outside the wrapper or treat this file utility as the complete schema transaction.
-The owner must quiesce every writer before capture/restore and bind the explicit
-host plans and all imported program files in the reviewed recipe.
-
-The private baseline copies mutable files independently, including executable,
-unit/drop-in, controller/filter configuration and active-record/state targets
-selected by the reviewed host plan. It preserves modes and ownership, records
-optional missing targets, bounds copies to 1 GiB and 65,536 entries per host,
-and checks that copying retains at least 20% disk headroom. SSH sockets, Python
-bytecode and flock files are excluded. A completion receipt is fsynced only after
-all selected bytes match their source. Partial, corrupted, extra-file and changed
-retention snapshots fail closed. Large v10 journal/publication/cache trees must
-remain outside candidate collection namespaces; identity and sentinel checks
-fence these retained paths rather than copying or linking mutable state.
-The direct `active.json`, `withdrawn.json` and `activation.json` files at a
-retained publication root are copied independently; this exception permits only
-regular files, including explicitly absent optional records. Nested paths,
-symlinks, directories and table files cannot use it. Coordinator capture also
-stops the filter writer before copying its store. Router baselines bind Caddy's
-actual `/etc`, `/usr/lib` or `/lib` unit fragment, the absent `/etc` override and
-both applicable drop-in directories; runtime fragment drift refuses preflight.
-
-The `schema-input-cutover-{plan,preflight,stage,status,reconcile}` commands retain
-two closed input bundles through the same locked immutable preparation path.
-First supply `inventory.json`, nonempty `v10-sample.json` and `v11-sample.json`,
-and the four actual passed gate reports named `artifact-verification.json`,
-`native-certificates.json`, `independent-chain-oracle.json` and
-`comprehensive-ci.json`. The inventory must equal the pinned staging inventory;
-pending or mismatched reports refuse. Then supply only `product.json`, referring
-to that retained bundle. Its complete product identities, inputs and service
-units are checked before retention. Both requests use the service preparation's
-source/release/attempt/files envelope, request digest and expected plan digest.
-Neither stage captures a baseline or invokes a service phase. Reports must be
-derived from retained results; a document shaped like a passing report supplies
-no independent evidence. The full load fixture has a separate 2 MiB reader bound;
-host plans and specifications keep their 256 KiB bound.
-
-### SSH descendant lock qualification
-
-Before the first service transaction, use `schema-lock-plan` and
-`schema-lock-preflight` on the pinned root coordinator with the staged
-`--source-sha`, reviewed `--host` and a new `--attempt`. The inventory must be
-the retained coordinator input file, rather than stdin, because the bounded
-relay rereads it. `schema-lock-qualify` requires `--expect-plan-sha256`, the
-canonical digest of the plan. No service, routing or executable is changed.
-
-The relay exits while a keeper retains the coordinator descriptor for real SSH. The remote
-wrapper acquires its own host lock and exits while a child retains that lock
-for fifteen seconds. Competing lock acquisitions must refuse on both machines;
-the remote interrupted owner must also fence unrelated wrapper operations.
-Private receipts and the SSH log live under the existing input-staging owner
-namespace. Success requires child completion, released locks and reconciliation
-on both hosts. `schema-lock-status` reports the retained coordinator owner;
-`schema-lock-reconcile` resolves an interrupted test only after the remote and
-coordinator locks can both be acquired. Never replay an owned attempt or infer
-remote assurance from the local process tests. Reconcile failures before any
-source staging or deployment; the shared input-owner fence remains in force.
-
-OpenSSH closes inherited nonstandard descriptors at startup. Guarded transport
-commands therefore run under a separate keeper which holds the descriptor until
-SSH exits. A forked keeper survives termination or timeout of its launcher; the
-transport receives normal signal handling and no descriptor environment claim.
-The first real qualification reproduced the missing coordinator lock and was
-reconciled on both hosts before this correction. Passing local keeper tests does
-not replace rerunning the real SSH gate with the corrected staged source.
-
-Restoration verifies the entire snapshot before changing any target and preserves
-displaced candidate state alongside its original target on the live filesystem.
-Routing, scaler and load files can be deferred until the canonical verifier passes.
-An interrupted temporary restore or a second conflicting displaced state requires
-explicit reconciliation. No file-level restore starts services or reopens origins.
-Recovery must separately verify every advertised revision's accepted chain anchor,
-binary/publication identity and exact private retrieval before restoring routing.
-The actual complete host plans, service orchestration and reviewed cutover recipe
-remain open; no production baseline has been captured with this dependency yet.
-
-### Full v11 publication preparation
-
-The deployment wrapper owns a separate preparation job, before any schema
-maintenance. Use its `schema-publication-plan`, `schema-publication-preflight`,
-`schema-publication-start` and `schema-publication-status` commands on the pinned
-root coordinator. Pass the immutable staged operations `--source-sha` and
-`--release-result-sha256`; start additionally requires the printed
-`--expect-plan-sha256`. The frozen release receipt checksum is
-`2f7fbd4a7dcddfe7be1853f697f2e541812b748479a4c305526742e0bd3c5ff8`.
-Do not launch it until the existing ingest and independent guard finish.
-
-The fixed job publishes `/srv/transparent-activity/full-v3/journal` from genesis
-through 3500738 into `/srv/transparent-activity/full-v11/publications/initial`.
-It derives the six-calendar-month boundary from independently accepted node
-headers, keeps `recent-4k-8k` / `archive-wide`, choice tables `all`, and the v2
-range profile. It uses the 18 retained fat-LTO artifacts at `12ce1291`, rechecking
-receipt, dependency, compiler, profile and every executable hash. Native
-publication is followed by complete artifact verification and four journal
-rebuild samples, final independent genesis/anchor checks and measured allocation,
-table counts and occupancy. Extraction oracle comparisons and native certificates
-remain additional gates before service cutover.
-
-`transparent-activity-full-publication-v11.service` owns the detached work with
-400% CPU, 14 GiB MemoryHigh, 16 GiB MemoryMax, no swap/restart, Nice 10 and IOWeight
-20. The child reacquires the production lock after bounded startup handoff and
-repeats preflight before writing; its native descendants inherit production and
-journal locks. Every five seconds the owner records memory and all three disk
-fractions, stopping its own stage below 20%. The job does not switch units,
-origins, scaler or load. Its private owner, per-stage PID/log/result, health and
-terminal evidence are retained under `full-v11/preparation`. Any existing owner
-or output refuses another start; failed or interrupted preparation requires
-explicit reconciliation, preserving its evidence rather than automatic overwrite.
-Job startup or preparation success is not canonical deployment or qualification.
-
-The publisher, fleet subprocesses and shared SSH executor now pass inherited
-production-lock descriptors and `PYTHONDONTWRITEBYTECODE=1` to children. A real
-local grandchild fixture retained the lock after its parent and original owner
-exited. This is local process evidence; qualification must also exercise the
-actual SSH/remote phase boundary and reconcile surviving remote descendants
-before explicit recovery after timeout or interruption.
-
-### Product host transitions for the v11 recipe
-
-The checksum-bound `tools/transparent/scripts/transparent-activity-host.py` now
-implements host `preflight`, `capture`, `stage`, `activate`, `restore` and warm
-worker identity checks. Run it only as a dependency of the schema wrapper recipe,
-from its pinned immutable operations source on the reviewed machine. Mutations
-require the inherited host production-lock descriptor. The coordinator must keep
-its own production lock while invoking pinned SSH descendants; remote owners and
-locks must be qualified before any live use.
-
-A closed host plan binds role, machine ID, operations SHA, transaction ID, private
-baseline plan and each install's source hash, target and mode. Coordinator
-coverage includes binaries/units/drop-ins, controller/fleet/roster/credentials,
-fleet and scaler state, both controller activation records and the entire load
-tree and worker pins. Worker coverage includes both binaries, unit/drop-ins,
-active/invalidation records and prestart helpers. The installed predecessor's
-static publication, active publication, assignments and cache must be retained or
-copied as applicable. Large journals/publications/caches keep their namespace
-and sentinel fences. Units loaded from uncaptured vendor fragments or external
-drop-ins are refused.
-
-Capture first stops coordinator publication/reconciliation/control, scaler and
-load writers and checks zero main PIDs **and empty cgroups**. The recipe then
-captures the original router routing and quiescent warm worker state, before
-public withdrawal. Workers must have no pending prepare/candidate operation and
-match their durable active record; their bytes remain independently checked
-against the saved copies while the services stay warm. It records prior unit
-states privately beside the baseline, binding them to the host plan. The coordinator owner must keep all authority writers stopped throughout this
-cross-host capture. Stage requires both origins withdrawn, verifies candidate publication
-bytes with the native worker's `--verify-only`, stops and verifies empty cgroups
-for every replaced product service (including the filter), then atomically installs retained
-executables/configuration/units and displaces old unit drop-ins on their existing
-filesystem. Worker units must agree on the separate v11 static publication,
-assignment, active record, control socket and disk cache. Controller and fleet
-services must use the separate v11 configuration/state/publication paths.
-
-Recovery verifies the entire baseline before stopping services or restoring any
-byte. It restores controller/filter/worker state and starts only previously
-active authority units. Caddy, continuous load and scaler state remain deferred;
-load and scaler remain stopped. Warm worker checks compare the **running**
-executable hash, complete active publication identity, no preparing/candidate
-state and every advertised revision anchor. Their output is input to the
-coordinator's independent canonical-anchor and exact-query/SQLite verification;
-it cannot authorize reopening. The quality supervisor is never started.
-
-These are concrete host transition dependencies, **not a complete reviewed
-fleet cutover**. Coordinated withdrawal/reopen, scaler observe policy, initial
-fleet/controller activation records, all-worker prewarm, filter alignment,
-installed-sandbox hard-link verification, independent canonical retrieval,
-updated load fixtures, complete host plans/recipe and actual SSH descendant
-qualification still gate production use. The full publication preparation and
-native certificates/oracle gates precede maintenance. No host baseline or service
-transition has been applied by these fixture checks.
-
-### Guarded routing and reference recovery phases
-
-`tools/transparent/scripts/transparent-activity-routing.py` implements the schema
-recipe's withdrawal, private routing, verification, reopening and public
-verification dependencies. Invoke only under the coordinator wrapper's inherited
-production lock, with a closed plan binding both fleet configurations, original
-Caddy bytes, complete coordinator baseline and checksum-bound v10/v11 samples.
-Samples bind every worker executable independently; the compatible retained
-`12ce1291` fat-LTO reader serves both schemas. These dependencies do not supply
-the complete reviewed host plans, remote dispatch or cutover recipe.
-
-Withdrawal guards the coordinator authority before changing router routes. Both
-canonical metadata origins must return 503. A temporary Caddy relay bound only
-to `127.0.0.1:18193` forwards metadata to the local candidate authority and PIR
-setup/query traffic to the reviewed private router. It permits a real HTTP
-reference-wallet recovery while public metadata stays withdrawn. One-shot fleet
-phases use direct SSH without persistent control masters.
-
-Verification requires every reviewed worker, including both recent replicas and
-all archive owners, to attest its warm publication and running executable pin.
-The HTTP worker scope and canonical assignment digest must also match the complete
-reviewed assignment, including worker identity, role and assigned shard count.
-Every advertised retained revision is compared with accepted node anchors. Each
-authority manifest's actual response bytes must match its map digest, schema,
-range, geometry, chain identity and preceding manifest. Sealed entries remain
-identical across recovery and reopening; only a monotonically advancing tail
-may change. A new failed verification retires its predecessor's passing proof.
-
-The brief native recovery retains every report, attempt and SQLite store. An
-independent read-only reopen checks the reader fence, source attribution, exact
-nonempty events, agreeing transaction metadata, complete coverage, no pending
-work and the committed accepted anchor. Unresolved-spend completions cannot
-pass. Legacy v10 metadata remains unavailable. Each reviewed class must complete
-exactly. Owner/result records are atomic, private and durable. This brief gate
-does not replace sustained qualification or the raw-chain extraction oracle.
-
-Reopening requires a complete baseline and a matching proof no older than five
-minutes, then repeats live worker and anchor checks. After reopening, a fresh
-reference recovery uses the two canonical HTTPS origins and independently
-reopens its stores. Origin disagreement, router failure or public recovery
-failure withdraws both origins again. Rollback restoration writes the old
-fleet's maintenance fence before starting the restored authority; load and
-scaler stay stopped until the outer approved phases restore them.
-
-### Portable activity worker executables
-
-The full-chain journal, publication tools and reference reader retain the 12ce
-fat-LTO release identity. Worker server/control instead use a checksummed
-`transparent-publisher` bundle from comprehensive main CI.
-
-- **Selected now:** the bundle of the morning
-  [2026-10-09 redeploy](https://github.com/valargroup/wallet-pir/blob/c00c2101e85fb9518ef8509f4478ed097ce49814/evidence/transparent/fleet-redeploy-2026-10-09/README.md), full CI
-  37921342549 at `a317455e9feecdd2639d5348188c6a2341819a4d`, built with
-  `-C target-cpu=x86-64-v3`: `transparent-shard-server` (`34ba7ebb…`) and
-  `shard-control` (`9208555a…`). Version-1 products also install its
-  `transparent-publish-controller` (`13af048e…`) on the coordinator, and its v11
-  `controller.json` must record `source_sha` `a317455e`, as the live one does.
-  Production has since moved on: since 2026-10-10 the workers run `9d2cbda0`'s
-  `transparent-shard-server` (`6ab86d6a…`) and `shard-control` (`ff3c0264…`), and the
-  coordinator its `transparent-publish-controller` (`6041ea47…`) with `source_sha`
-  `9d2cbda0` ([redeploy](https://github.com/valargroup/wallet-pir/blob/c00c2101e85fb9518ef8509f4478ed097ce49814/evidence/transparent/fleet-redeploy-9d2cbda0-2026-10-10/README.md)).
-- **Still 12ce on the coordinator:** filter, `shard-assign` and `shard-control`.
-- **Staged for the 2026-10-03 cutover:** CI 36819961986 at `80c94f32`
-  (`6db1fa05…`, `6dfe78fa…`). Its native Rust, Cargo and toolchain inputs
-  matched 12ce.
-
-The coordinator native-CPU build required instructions unavailable on the recent
-workers and failed candidate verification with SIGILL. Preserve that failed
-owner, native result and abandoned bytes after locked reconciliation.
-
-Stage the portable executables through wrapper plan/preflight and
-`preflight --stage` into checksum-named releases under
-`/srv/transparent-activity/portable-workers/releases/<sha256>/<name>`, mode 0755,
-before a version-1 worker-input, service-input or product preflight. A bundle
-extracted for a manual redeploy is not this layout. This only prepares
-candidate files. The input builder and product preflight pin the exact
-executable hashes, modes and source paths; they refuse the coordinator-native
-worker bytes. Use a fresh input request/attempt after reconciliation. Prove
-native verification on an actual recent worker before starting the archive copy.
-The original release receipt still binds publication/assignment tools; worker
-file records bind the separately compiled portable artifacts. Never rewrite the
-old build receipt or claim that reusing CI artifacts establishes fleet or load
-qualification.
-
-A recorded schema transaction's rollback runs from the operations source its
-recipe was built with, and every product phase verifies that source's receipt.
-An in-place edit to that tree therefore disables the recorded rollback until
-the tree verifies again; the 2026-10-03 transaction's case is in
-[remaining work](remaining-work.md#transparent-operations-after-the-2026-10-09-redeploy).
-
-Candidate preparation executables and unit text are flat `.input-*` files beside
-`shards.json`. The native server inspects every immediate child directory as a
-shard, so an auxiliary `.inputs` directory is invalid. The first portable
-verification exposed that error after the earlier SIGILL was fixed. Reconcile
-that failed request through its retained source, preserve the partial copy and
-use a new request/attempt; never weaken native shard discovery or bypass it.
-The generic `shard-control --help` staging check returns a JSON EOF error because
-this executable uses stdin JSON and a socket argument; retain that failed check.
-Its actual read-only status protocol must be checked before service cutover.
-
 ## Public router and API versions
+
+The v12 addresses below describe the previous routing layout. Verify the
+v13 upstream and private listener against the new fleet inventory.
 
 `https://transparent-pir.valargroup.dev` serves each wallet API version under its
 own prefix ([architecture](architecture.md#api-versions)). Its router,
@@ -1623,14 +902,13 @@ site does not need.
 
 ## Independent canaries under /v2
 
-`pir-monitor` runs one canary per service once a minute
-([observability](../enhance/observability-alerting.md)); only v12 history
-and the one-query txid display are monitored, v1 is not.
+Configure `pir-monitor` to probe v13 History and one-query txid display once
+a minute. See [observability](../enhance/observability-alerting.md).
 
 - **History (`transparent`).** `quality-canary`, a binary in `transparent-tools`
   (`cargo build --release -p transparent-tools --bin quality-canary`). Its wallet transport already asks for
-  `/v2/shards`, so `--url https://transparent-pir.valargroup.dev` reaches v12 with
-  no extra flag. It refuses with `oracle_invalid` until it has a v12 fixture.
+  `/v2/shards`, so `--url https://transparent-pir.valargroup.dev` reaches History with
+  no extra flag. It refuses with `oracle_invalid` until it has a matching v13 fixture.
 - **Txid display (`txid`).** `txid-quality-canary`, a binary in the service-owned
   `transparent-loadtest` package
   (`cargo build --release -p transparent-tools --bin txid-quality-canary`).
@@ -1650,446 +928,7 @@ Add it to `PIR_MONITOR_SERVICE_PROBES_CONFIG` as
 `{"service": "txid", "command": ["/opt/pir-quality/.../txid-quality-canary",
 "--fixture", "/etc/pir-quality/txid-fixture.json"], "timeout_seconds": 45}`.
 
-## Txid display one-query cutover (prepared 2026-10-11)
-
-Superseded by the [one-query site](#txid-display-one-query-site-2026-10-12):
-Vizor `main` already ships the `txid-2k` client.
-
-Prepared, not run: Roman approves and runs it. Nothing below is deployed until
-[status](status.md) records it. The layout and its gates are in
-[txid display](../txid/txid-display.md#lookup-one-row-of-one-table-per-bucket) and the
-[gate evidence](https://github.com/valargroup/wallet-pir/blob/c00c2101e85fb9518ef8509f4478ed097ce49814/evidence/transparent/txid-display-2k8-gates-2026-10-11/README.md).
-
-**Target.** A fresh display lineage from height 1, bootstrapped from the v2x
-genesis journal (`/srv/txid-display-genesis/journal-v2x`) into a new root,
-`/srv/txid-display-genesis/v3/root`:
-
-- `txid-2k8`, one bucket, `archive_target` 90,000, `recent_window` 90,000,
-  `reorg_margin` 100, `max_archive_shards` 1,000;
-- about 189 archives plus the recent shard at the 2026-10-11 tip, 191
-  runtimes of 80.09 MiB held (15.2 GiB with four builds in flight);
-- one combined worker on `transparent-pir-txid-display-01` (`m-8vcpu-64gb`),
-  unchanged limits: 40G `MemoryMax`, 24 GiB cache, 32 GiB disk cache, 4 build
-  threads, 2 build slots;
-- the controller on the coordinator, `replay-then-live`.
-
-This is a direct cutover: the fleet has no users, so no client of the
-`txid-2k` layout is kept working and the old lineage is not served beside the
-new one.
-
-**Request.** `request-v6.json` in the
-[evidence](https://github.com/valargroup/wallet-pir/blob/c00c2101e85fb9518ef8509f4478ed097ce49814/evidence/transparent/txid-display-2k8-gates-2026-10-11/deploy/README.md) is
-the combined request with the new controller keys and paths. Its `release`,
-`source_sha` and `baseline` are filled from the CI run of the merged commit
-and from `txid-display-preflight`, as for the previous requests.
-
-**Phases**, each through `wallet-pir-deploy.py txid-display-*` with the v6
-request and its digest:
-
-| Step | Command | Effect | Expected duration |
-|---|---|---|---|
-| 1 | `plan`, `preflight` | Review token; read-only checks | minutes |
-| 2 | `deploy --phase stage --archive <bundle>` | Installs the release on the coordinator and display-01; nothing restarts | minutes |
-| 3 | `stop` | `/v1/txid/` answers 503 and the old controller stops. **Outage starts** | under 1 min |
-| 4 | `bootstrap --start-height 1 --through-height <journal end>` | Publishes about 189 archives and the recent window into the new root | 30–45 min (a count pass over 3.51M sidecars, then the builds) |
-| 5 | `deploy --phase workers --publication-map-sha256 <new map> --replace-active <old map>` | Stops the worker, removes its active record (journaled), ships and verifies the new candidate, restarts it on the new release and prepares 191 runtimes cold | 10–20 min |
-| 6 | `deploy --phase route` | Restores the display route. **Outage ends** | under 1 min |
-| 7 | `deploy --phase controller` | Starts the controller on the new root; it replays to the tip | minutes |
-| 8 | `verify`, then `status` | Rebuilds every seal from the journal into a scratch root and compares digests | 30–45 min, while serving |
-
-Expected outage: about 40–65 minutes of display 503, from step 3 to step 6.
-History is untouched.
-
-**Checks after step 7.**
-- The public recent map has schema `transparent-txid-display-shard-v3`,
-  `recent_window` 90,000, a recent shard holding at least 90,000 entries that
-  starts at or before `unsealed_start`, and every archive one segment.
-- A found and an absent lookup with `transparent-txid-client` at the merged
-  commit each send exactly one query to the right tier.
-- The worker is ready and warm on 191 runtimes, at or above 20% available
-  memory.
-
-**Rollback material**, all kept until acceptance:
-- the old root `/srv/txid-display-genesis/v2/root` and its active candidate,
-  whose map digest `status` records before step 3;
-- the v5 combined request and its staged release;
-- the journaled `workers`, `route` and `controller` transactions of steps 5–7.
-
-To roll back: `stop` with the v6 request, then `rollback` the controller,
-route and workers transactions, newest first. That restores the old units and
-the worker's old active record. If the worker has already collected the old
-publication, run the v5 request's `workers` phase instead with
-`--publication-map-sha256 <old active map> --replace-active <new map>`, which
-ships the old candidate again, then its `route` and `controller` phases.
-
-**What gets deleted.** The deploy deletes nothing. After the swap the worker's
-own collection removes the old lineage's publication on display-01, and its
-disk cache evicts old runtimes as new ones are written. Deleting the old root
-on the coordinator, about 3.6 GB, needs Roman's separate approval after
-acceptance.
-
-## Txid display backfill below 3,407,001 (proposed)
-
-Superseded on 2026-10-11 by the
-[one-query cutover](#txid-display-one-query-cutover-prepared-2026-10-11): the
-display layout is `txid-2k8` with 90,000-entry archives and a 90,000-entry
-recent window. The figures below are the `txid-2k` proposal as made.
-
-Proposed on 2026-10-07; nothing here is approved or deployed. The serving
-target stays as recorded in
-[status](https://github.com/valargroup/wallet-pir/blob/c00c2101e85fb9518ef8509f4478ed097ce49814/docs/transparent/status.md#tiered-txid-display-in-production-2026-10-07). Roman chose
-a **genesis** coverage floor. Counts, formulas and measurements come from the
-[sizing evidence](https://github.com/valargroup/wallet-pir/blob/c00c2101e85fb9518ef8509f4478ed097ce49814/evidence/transparent/txid-display-backfill-sizing-2026-10-07/README.md),
-including its genesis addendum. Open gates are in
-[remaining work](remaining-work.md#txid-display-backfill-below-3407001-proposed-2026-10-07).
-
-Height 0 cannot be a display record. Bootstrap needs the display start above
-the journal start, because the journal start's block is the display's parent.
-So the journal starts at 0 and the display at 1. The genesis coinbase is the
-one transaction left out, and it is unspendable.
-
-### Recommendation
-
-The [genesis journal census](https://github.com/valargroup/wallet-pir/blob/c00c2101e85fb9518ef8509f4478ed097ce49814/evidence/transparent/txid-display-genesis-census-2026-10-07/README.md)
-measured page demand on real data and settled the layout question. Old
-archives hold many more large transactions than the live ones, so their page
-tables need up to 9 segments of 2,048 rows rather than one. The earlier
-estimate of 850 runtimes and 33.2 GiB was therefore too low.
-
-**Recommended:** publish a fresh lineage from height 1 with today's layout on a
-**dedicated `m-16vcpu-128gb` display archive host**, about $672 a month at list
-price; check the price before approval. Three changes come first:
-
-1. **Reservation true-up.** Charge each runtime its built size rather than the
-   8-byte-word bound. Done in source; not yet released or deployed. Required:
-   without it, today's layout needs a 127G `MemoryMax`, more than any host here.
-2. **Split display map.** A small recent map plus immutable archive index
-   chunks. Done in source.
-3. **Ops support.** A larger window and cache cap, the new host, and a way to
-   move workers to a new lineage.
-
-Keep `txid-2k`, N=1, `archive_target` 40,000, `recent_floor` 10,000,
-`reorg_margin` 100 and the 128-byte inline cutoff everywhere. Do not share page
-tables. Set `max_archive_shards` to 1,000. Recent-01 keeps the recent role, and
-archive-03 goes back to history alone.
-
-What this gives:
-
-- **Size at cutover.** About 425 sealed archives with 17.02M records. Their
-  pages need 899 segments, so there are 1,325 runtimes.
-- **Memory.** 51.8 GiB held at built size. With a year of growth (63.7 archives,
-  5.0 GiB) the display unit needs a 71G `MemoryMax` against 100.9G usable on the
-  host. That leaves about 5.9 years before a resize.
-- **Disk on the host.** About 67 GB for tables and the disk runtime cache, on a
-  400 GB disk.
-- **Lookups.** Warm lookups cost 92.5 KB inline everywhere. A lookup of 4 pages
-  costs 277.5 KB in single-segment archives, and up to 458 KB in the largest
-  Sprout archive, which has 9 segments. Cold lookups with the split map cost
-  about 120.5 KB inline.
-- **Coverage.** Every transparent transaction since height 1. A 1,000-archive
-  window lasts about 9 years at 63.7 seals a year, so nothing is dropped in
-  practice.
-
-**The one decision (G1)** is whether to pay that host's extra ~$336 a month, or
-fund about two weeks of layout work to stay on the `m-8vcpu-64gb` host
-(variant C below). Variant C:
-
-- uses 80,000-record archives below NU6 (2,726,400), each with a 4,096-row
-  directory and a new 8,192-row page geometry;
-- holds 30.5 GiB and needs a 45G `MemoryMax`, so the 64 GB host needs a resize
-  after about 1.9 years;
-- costs 25 KB more on every pre-NU6 lookup;
-- needs a client release that knows the new geometry;
-- doubles the pre-NU6 anonymity sets.
-
-Shared page tables do not help: under per-archive lookup they change no
-anonymity class but add a response per segment of the group to every page
-query, and they fit 64 GB only with 0.1G spare. Page tables smaller than 2,048
-rows cannot be built.
-
-Genesis does not fit archive-03 under any variant. Display can take at most
-14G there (see [the archive-03 budget](#archive-03-budget)), and the smallest
-genesis configuration needs a 44G `MemoryMax` at cutover plus a year.
-
-### Measured runtime memory
-
-`shard-residency`, extended to display geometries, built six runtimes of each
-table on roman-dev-2 ([raw output](https://github.com/valargroup/wallet-pir/blob/c00c2101e85fb9518ef8509f4478ed097ce49814/evidence/transparent/txid-display-backfill-sizing-2026-10-07/residency)).
-The steady increments match the four-byte-word size rather than the
-reservation:
-
-| Geometry | Reservation per runtime | Four-byte size | Measured steady increments |
-|---|---:|---:|---|
-| `txid-2k` | 72.05 MiB | 40.05 MiB | 40.3–41.3 MiB (directory); pages within allocator noise |
-| `txid-4k` | 80.05 MiB | 48.05 MiB | 48.2–48.3 MiB (both tables) |
-
-Released workers charge every runtime its reservation. Without the true-up,
-genesis needs 59.8 GiB held and an `m-16vcpu-128gb` host at about $672 a month.
-With it (source only; no release carries it yet), the cache still
-admits each build against the reservation but charges a built runtime what it
-holds, so the worker's charge per runtime is:
-
-| Geometry | Charged before | Charged after (built, four-byte words) | Measured steady increments |
-|---|---:|---:|---|
-| `txid-2k` | 72.05 MiB | 40.05 MiB | 40.3–41.3 MiB |
-| `txid-4k` | 80.05 MiB | 48.05 MiB | 48.2–48.3 MiB |
-
-At genesis the warm-fit check plans 1,325 `txid-2k` runtimes, one per
-directory and page segment, at about 51.9 GiB. That is 51.8 GiB built, plus
-one bound's excess for each of four runtimes in flight. The
-rows were synthetic: the tool's premise is that the size depends only on the
-geometry. P0 confirms this on real tables by reading the length of the display
-disk-cache entries on archive-03.
-
-### Host and memory options for genesis
-
-From the [census layout analysis](https://github.com/valargroup/wallet-pir/blob/c00c2101e85fb9518ef8509f4478ed097ce49814/evidence/transparent/txid-display-genesis-census-2026-10-07/README.md#per-era-options):
-426 archives at cutover, plus one year of growth at 63.7 seals a year. "Usable"
-means the host's memory minus the 20% floor and 1.5 GiB for the system: 49.7G
-at 64 GB and 100.9G at 128 GB.
-
-| Option | Runtimes | Held | `MemoryMax` with a year of growth | Fits | Reserved, no true-up | Disk | Pre-NU6 warm lookup, inline / 4 pages in the median archive |
-|---|---:|---:|---:|---|---:|---:|---|
-| **A. `txid-2k` (recommended)** | 1,325 | 51.8 GiB | 71G | 128 GB | 93.2 GiB, fits none | 67 GB | 92.5 / 277.5–345.3 KB |
-| `txid-4k` everywhere | 1,014 | 47.6 GiB | 67G | 128 GB | 79.3 GiB, fits none | 68 GB | 117.6 / 352.8–375.3 KB |
-| 2k directory, page geometry chosen per archive | 895 | 39.4 GiB | 56G | 128 GB | 67.4 GiB | 55 GB | 92.5 / 277.5–428.0 KB |
-| B. 80k below NU6 as `txid-4k` | 756 | 34.2 GiB | 49G | 64 GB, 0.8G spare | 57.9 GiB | 48 GB | 117.6 / 352.8–443.1 KB |
-| C. 80k below NU6, 4k directory, 8k pages | 590 | 30.5 GiB | 45G | 64 GB, 5.3G spare | 48.9 GiB | 46 GB | 117.6 / 453.1–498.3 KB |
-| archive-03, any variant | — | — | needs ≥44G | no: 14G available | — | — | — |
-
-The 4-page range runs from single-segment archives to the median Sprout
-archive. In option A, every NU6-and-later lookup costs what it does today
-(92.5 / 277.5 KB).
-
-**Code for B and C.** Both need a seal rule, root and controller that take a
-geometry and `archive_target` per height range; today all three take one per
-root. C also needs a new display geometry and a client release, since today's
-client returns `Unsupported` for a geometry it does not know. The worker already
-serves several geometries in one set. B uses `txid-4k` and needs no client
-change, but its 0.8G spare is too thin to plan on. Keep C as the lever for when
-growth outgrows a host.
-
-### The map
-
-Today one map lists every shard: 632 B per entry, served uncompressed. A client
-fetches it cold and again after every 409. Recent rebuilds move the recent
-revision every block, so a wallet loop over recent transactions pays that
-refetch often. At 426 entries:
-
-| Design | Cold map | Refetch after a 409 | Cold inline lookup | Cold 4-page lookup |
-|---|---:|---:|---:|---:|
-| One map, uncompressed (today) | 259 KB | 259 KB | 364 KB | 569 KB |
-| One map, gzip at the router | 60 KB | 60 KB | 164 KB | 370 KB |
-| **Recent map + 32-entry archive index chunks, gzip** | 5.4 KB | 0.5 KB | 110 KB | 316 KB |
-
-Gzip is a one-line `encode` in `txid-display-routes.caddy.in` and passes the
-inline criterion. But a busy client still pays 60 KB per block crossing, and
-the map grows by about 6 KB gzipped each year.
-
-The proposed fix splits the map:
-
-- **Recent map.** Small: the seal parameters, the start, the archive count, the
-  digests of the index chunks, and the recent entry.
-- **Index chunks.** Immutable, of 32 archives each, addressed by absolute shard
-  id. A client caches a chunk forever and fetches only the one that covers its
-  height.
-
-A chunk discloses a 32-archive range, which is coarser than the shard id that
-queries already name, so it adds no leakage. The work:
-
-- the display map format and its shape check;
-- the controller writing chunks on each seal;
-- a worker route for chunks;
-- `transparent-txid-client` support;
-- the bandwidth formula, tests and a requalification.
-
-Estimate: 2–4 days. The cold 4-page lookup stays above 300 KB, as it already
-does today.
-
-The split is built on `main` and not deployed
-([measurements](https://github.com/valargroup/wallet-pir/blob/c00c2101e85fb9518ef8509f4478ed097ce49814/docs/transparent/status.md#split-txid-display-map-2026-10-07)). At 426 entries
-it costs 4.8 KB gzipped cold and 1.1 KB after a 409; the recent map's 14 chunk
-digests make the refetch about twice the 0.5 KB sized above. Workers keep
-serving `/v1/txid/shards` unchanged beside it.
-
-### Ingest from genesis on the coordinator
-
-- **Node.** `event-ingest --txid-display --start-height 0` reads the
-  coordinator's Zebra state through `--state-dir` (`<cache_dir>/state/v29/mainnet`),
-  the same input the full v3 journal was built from. The display journal must
-  be new: the full v3 journal has no sidecars, and `display_at` refuses a block
-  without one.
-- **Disk.**
-  - About 42.7 GB of events (120.6 B per event).
-  - 3,509,640 sidecar files: at least 14.4 GB allocated at 4 KiB each, holding
-    about 1.05 GB of payload.
-  - About 11.1 GB for the publication root (1,325 segments of 8 MiB).
-  - Recent revisions.
-
-  Plan for at least 70 GB free with 20% headroom, beside the current display
-  journal and root until acceptance.
-- **Inodes.** At least 3.51M, all in one flat `display-v1/` directory, with
-  three fsyncs per block (10.5M in total). Check `df -i` on the journal
-  filesystem in P0.
-- **Time.** At least 5.8 h at the full v3 history rate of 167 blocks/s.
-  Sidecar fsyncs are unmeasured, so plan for 6–12 h. The ingest runs under the
-  existing ingest unit limits beside the live display, which keeps serving.
-- **Bootstrap.** A count pass over 3.51M sidecars, then about 6.4 min to publish
-  425 shards, then `verify`, which repeats both. Worker prepare on the new host
-  takes about 43–73 min cold, done serially: 1,325 runtimes at the 2026-10-05
-  bench rates of 2.0–3.3 s each. That is within `ready_timeout_seconds` (at most
-  7,200 s). Restarts warm from the disk runtime cache.
-
-### Why a fresh lineage
-
-Prepending archives to the live publication is not possible:
-
-- **The journal cannot grow downward.** The display journal's start (3,407,000)
-  is fixed in its `meta.json`, and `event-ingest` only appends.
-- **The root is fixed at bootstrap.** `display-root.json` pins `start_height`,
-  the seal parameters, `max_archive_shards` and the geometry. `bootstrap`
-  refuses an existing root, and the controller's `run` reads the root file.
-- **Shard ids and the chain start at the root.** Shard 0 starts at
-  `start_height` and ids are contiguous. Each manifest chains its predecessor's
-  terminal block hash and manifest digest. The controller halts if a later map
-  changes a sealed entry.
-- **Boundaries would not line up.** The seal rule is monotone forward from its
-  start, so a lower start places boundaries that do not fall on 3,407,001.
-
-The 13 live archives are therefore rebuilt under new ids. The live root is
-fixed at 24 archives. Without a cutover it starts dropping archives, and its
-floor rises above 3,407,001, around mid-December 2026.
-
-### Effect on clients
-
-At cutover the map's start drops to 1, shard ids restart at 0, and every
-digest changes. Each worker prepares the new lineage beside the live one and
-swaps at activation, so the service keeps answering. `transparent-txid-client`
-follows the swap without downtime, as
-[txid display](../txid/txid-display.md#a-fresh-publication) describes:
-
-- A lookup on the old map is answered from the worker's retired snapshot while
-  the old revision is resident. After that it gets a 409, refreshes the map and
-  retries once on the new lineage.
-- A height under the old start is `PlacementUnknown(Below)` from a cached map
-  only while that map is less than 30 s old by the wall clock. An older map is
-  fetched again first, as for a height above the tip.
-- Native profiles and setup seeds are per geometry and do not change. Setups
-  are per revision, so the new revisions' are fetched on first use.
-- The first map of the new lineage drops the old lineage's cached manifests
-  and setups.
-- A registered geometry the cached init does not list, such as variant B's
-  `txid-4k`, costs one init request once the serving init lists it, plus a map
-  request when the lookup had not fetched the map. A geometry the client does
-  not know, such as variant C's, still needs a client release.
-- The new lineage must keep the network and genesis hash: the client refuses
-  a map that changes them.
-- A split-map client from before these rules also follows the 409. But it
-  answers `Below` from its cached map until something else refreshes it, and
-  returns `Unsupported` for a geometry its cached init lacks until the wallet
-  replaces the client.
-- A wallet row recorded as below coverage becomes eligible only once the wallet
-  retries it. The brief says rows are re-armed when the map digest changes.
-  That logic is in wallet-libraries and is not verified here. The digest also
-  changes at every recent rebuild.
-- A client built before the split keeps working through `/v1/txid/shards`,
-  but pays the full map, about 259 KB at cutover, cold and after every 409.
-  Wallets should carry the split-map client before the cutover.
-
-### Code before any production step
-
-1. **Reservation true-up** (`transparent-shard-server` runtime cache). Done in
-   source: the cache reserves the bound before a build and releases the
-   difference once the runtime exists; the disk cache and the warm-fit and
-   disk preflight checks charge entries the same way. See
-   [the architecture](architecture.md#serving-and-publication).
-2. **Split display map**, as described in [The map](#the-map).
-3. **Ops** (`tools/txid/lib/txid_display_poc.py`):
-   - raise the `max_archive_shards` and `archives` caps from 64 to 1,024;
-   - raise the per-unit `cache_bytes` cap from 64 GiB. The archive cache needs
-     about 63.2 GiB with a year of growth; use 96 GiB with `MemoryMax` 71G or more;
-   - refuse a request whose archive cache cannot hold its window at the
-     true-up size with a 10% margin. Count each archive's directory and page
-     segments from its manifest, not two runtimes per archive;
-   - add `workers --replace-active <old map sha256>`. It backs up and removes a
-     worker's active record, restarts it on new limits, prepares and activates
-     the new candidate, and rolls back by restoring the record;
-   - point the request's archive host and the route's archive upstream at the
-     new host.
-4. **Infrastructure** (`tools/infra/digitalocean/fleet`): an
-   `m-16vcpu-128gb` display-archive droplet resource and its firewall rule for
-   port 8095 from the router.
-5. **`shard-residency`** reads display geometries. Done with code item 1: the
-   measurement's
-   [patch](https://github.com/valargroup/wallet-pir/blob/c00c2101e85fb9518ef8509f4478ed097ce49814/evidence/transparent/txid-display-backfill-sizing-2026-10-07/residency/shard-residency-display.patch)
-   is on `main`, and the tool also prints each runtime's charge after the
-   true-up.
-
-### Ordered steps
-
-Each production step runs through `wallet-pir-deploy.py txid-display-*` or
-the Terraform wrapper, holding the production lock and recording its rollback.
-
-| Step | What happens | Duration | Rollback |
-|---|---|---|---|
-| P0 Preflight, read-only | Read archive-03's display disk-cache entry lengths to confirm four-byte runtimes on real tables. Read the coordinator's free disk, `df -i` and node state, and record the history W0 baseline. | minutes | none |
-| P1 Provision (spend) | Terraform plan and apply for the display-archive host and its firewall rule. | about 30 min | Terraform destroy of the new resources |
-| P2 `deploy --phase stage` | Install the release carrying code items 1–3 on the coordinator, the new host and recent-01. | minutes | `rollback` of the transaction |
-| P3 Ingest from 0 | **Done** at 22:56:45 UTC on 2026-10-07 into `/srv/txid-display-genesis/journal`: 3,508,674 blocks and 17,024,724 display records ([census](https://github.com/valargroup/wallet-pir/blob/c00c2101e85fb9518ef8509f4478ed097ce49814/evidence/transparent/txid-display-genesis-census-2026-10-07/README.md)). The census found a sidecar for every committed block, with exactly one coinbase each. Remaining: a spot check against independently decoded transactions. | done | none; the journal is inert |
-| P4 `bootstrap --start-height 1 --through-height <journal end>`, then `verify` | Publish about 425 archives into a new root on the coordinator and reproduce every sealed digest. | about 15–40 min | none needed; the new root is unused |
-| P5 Cutover, in one maintenance window | `stop` withdraws `/v1/txid/` and stops the old controller. `workers --replace-active` runs on the new host, then recent-01. `route` names the new archive upstream. The `controller` phase starts on the new root and catches up. | about 45–75 min of display 503, dominated by the cold prepare of 1,325 runtimes, unless the new host prepares before `stop`; history untouched | restore the old route, worker records and controller; `stop` withdraws in under 60 s |
-| P6 `measure-start` | 20 QPS with samples spread from height 1 to the tip. | the existing criteria's duration | `measure-stop` |
-| P7 Retire the display worker on archive-03, then delete the old journal and root | After acceptance only. | minutes | deletion is irreversible; separate approval |
-
-Acceptance adds four checks to the existing
-[criteria](remaining-work.md#tiered-txid-display-proof-of-concept-2026-10-05):
-
-- sampled lookups in every era match an independent decode of the canonical
-  transaction;
-- cold and refetch map bytes match the split-map figures;
-- the new host stays at or above 20% available memory;
-- history p99 is within W0.
-
-### Cost
-
-- **Host:** about $672 a month for the `m-16vcpu-128gb` display-archive host
-  (list price, to be checked). Variant C would keep it to the $336
-  `m-8vcpu-64gb` for about two more weeks of engineering. Without the true-up,
-  no listed host fits today's layout.
-- **Coordinator:** 6–12 h of niced ingest CPU, and about 70 GB of disk while the
-  old journal and root are kept.
-- **Archive-03:** loses its display unit, freeing up to 6G for history.
-- **Downtime:** one display outage of about 45–75 minutes.
-- **Engineering:** code items 1–4, with CI and a release.
-
-### Gates that need Roman
-
-| Gate | Decision |
-|---|---|
-| G1 | **Spend:** approve the dedicated `m-16vcpu-128gb` display-archive host (about $672 a month) for genesis coverage with today's layout, or fund variant C (about two weeks) to use `m-8vcpu-64gb` (about $336) |
-| G2 | Merge code items 1–4 after full CI and cut a release |
-| G3 | Approve this change sheet for P0–P6, including the outage and the route change |
-| G4 | Live acceptance, then keep, stop or retire (the proof of concept's existing gate) |
-| G5 | Retire the archive-03 display worker and delete the old display journal and root |
-
-### Archive-03 budget
-
-Archive-03 is shared with the history archive owner. That owner has a 48 GiB
-cache, 41.35 GiB of it reserved, with `MemoryMax` 56G. It was observed at about
-52% available on 2026-09-29. Taking off the 20% floor and leaving room for
-history to fill its cache leaves at most a 14G display `MemoryMax`. At the
-reservation, that is a 75-archive window, which today reaches back to about
-2.82M. With the true-up it is about 135 archives, about 2.0–2.1M.
-
-That is the most a no-spend option can cover, and it is the fallback if G1 is
-declined. The first-pass sizing for that fallback (a 3,000,000 floor) remains
-in the evidence.
-
-This plan does not build a frozen-prefix lineage, per-height geometry, a second
-display archive owner, client changes beyond the split map, or any wallet
-change.
-
-## Binary upgrades of the current v12 history and 4k8 display fleets
+## Binary upgrades for v13 History and 4k8 Display
 
 `tools/scripts/wallet-pir-deploy.py transparent-binary-{plan,preflight,baseline,deploy,status,rollback}
 --request F --request-sha256 H` (`tools/transparent/lib/binary_upgrade.py`) changes the workers'
@@ -2133,11 +972,10 @@ current-publication and warm-readiness requirements. It cannot combine with
   must serve a compatible discovery document.
 - **Release identity** is the request's `release.git_sha` and `release.binary_sha256`; a mutating
   command also requires the installed operations package to name that Git revision.
-- **Publication identity** is pinned separately: v12 `publication.source_sha` (the History
-  section's `source_sha`, for example `fb90519b`), or the 4k8 display `root`
-  (`<root>/display-root.json`, pinned under `controller.files`, fixes txid-4k8); the publisher's
-  normalized effective unit and the digests of its configuration; each worker's ready identity
-  (display: `role` `combined`), cache/limit unit properties and argument pairs.
+- Pin `publication.source_sha` for v13 History. For 4k8 Display, pin
+  `<root>/display-root.json` under `controller.files`. Record the publisher's
+  normalized unit and configuration digests. Record each worker's readiness
+  identity, cache limits and arguments. Display uses the `combined` role.
 - **Current authority.** The publisher's map advances during a rollout, so nothing map-dependent is
   pinned. A worker's `map_sha256` must equal the current map (history `/v1/status` `map_sha256` with
   phase `serving`; display `published.map_sha256` with phase `running`, `halted` null and `stalled`
@@ -2148,24 +986,18 @@ current-publication and warm-readiness requirements. It cannot combine with
   readiness budget for publication to recover, then repeats the publication and ownership checks.
   An authority that remains stalled causes rollback; worker HTTP readiness alone cannot commit the
   upgrade.
-- History refuses unless its section holds `follow_journal: false`, the full-v3 journal and the
-  full-v12 publication root. Display refuses unless its section names the pinned `root`.
+- History refuses unless its section holds `follow_journal: false`, the full-v4 journal and the
+  full-v13 publication root. Display refuses unless its section names the pinned `root`.
 - Worker readiness uses the existing product warmup budgets: 1,800 seconds for history and 7,200
   seconds for the 4k8 Display request. Full warm readiness remains required; the generic binary
   engine's 180-second default is insufficient for the documented archive restore times.
-- **Retired standalone controllers.** `transparent-v12-publish-controller.service` and
-  `transparent-txid-display-k8-controller.service` drove their workers directly; neither executable
-  exists in this repository any more. Against such a topology only `status` and `rollback` of a
-  transaction it already recorded run (`plan`, `preflight`, `baseline` and `deploy` refuse before
-  any host change). The rollback keeps the pinned unit, file and settings checks and allows an
-  unhealthy process to be restored. A recorded History worker transaction carries its continuous
-  load pins (`load.host`, `load.resume_after_upgrade` and the `pins.json` digest of
-  `/srv/transparent-activity/canonical-load/v12`): its explicit rollback stops
-  `transparent-v2-5qps-continuous.service`, restores the workers, writes pins naming the restored
-  binaries (journaled with both digests) and leaves the load stopped until the exact-answer gate
-  passes. The latch and incident records are never removed. The former `staging_adapter` request
-  field, which changed only a standalone History controller's `fleet_command`, is no longer
-  accepted.
+- Use the unified publisher for new deployments. For standalone controller
+  records the upgrade tool permits only `status` and `rollback`. A History
+  rollback checks the recorded load host, resume policy and `pins.json`
+  digest under `/srv/transparent-activity/canonical-load/v13`.
+  It stops `transparent-v2-5qps-continuous.service`, restores the workers and
+  writes pins for those binaries. Keep the load stopped until exact answers
+  pass. Preserve the latch and incident records.
 - **Alert delivery is reported, not inferred.** `plan`, `preflight` and `status` print `notifications:` lines
   for this service:
   - the `alert_mode` configured in `/etc/pir-quality/transparent-production.json`, labelled as read only at
@@ -2178,20 +1010,19 @@ current-publication and warm-readiness requirements. It cannot combine with
   during the upgrade are recorded only. pir-apm keeps running through a worker upgrade. Once a service is
   active, the unavailability a restart causes fires and recovers real incidents (archive warm-up takes
   minutes). The tool sends no deployment notification of its own.
-- Supported topology only: history workers exactly `transparent-v12-archive.service` and
-  `transparent-v12-recent.service`; display worker exactly `transparent-txid-display-worker.service`.
-  External workers or other units refuse.
+- The upgrade tool accepts only `transparent-v13-archive.service` and
+  `transparent-v13-recent.service` for History. Display uses
+  `transparent-txid-display-worker.service`.
 - The checks run in preflight, under the lock before any change, after every restart (a changed
   identity or an unhealthy authority fails the transaction and rolls back every touched target) and
   after rollback. Publications, assignments, journals and routing are never written; unit drift
   beyond the binary refuses.
-- Tests: `tools/transparent/tests/test_binary_upgrade.py`, run by `make check-ops-deploy` through
-  `tools/tests/operations/deploy/test_transparent_binary_upgrade.py`.
+- `make check-ops-contracts` runs `tools/transparent/tests/test_binary_upgrade.py`.
 
 ## Recent provider containment and offline collection
 
 `transparent-provider-maintenance-{plan,preflight,deploy,status}` operates only on
-the installed `transparent-v12-recent.service`. Requests use schema
+the installed `transparent-v13-recent.service`. Requests use schema
 `transparent-provider-maintenance/1` and name `git_sha`, `worker` (the qualified
 inventory key), `action`, `expected`, and `retained_publications` (absolute rollback
 publication paths, or an empty list). `expected` pins `unit_sha256` (the normalized

@@ -28,11 +28,11 @@ LOCK_PATH = '/run/lock/wallet-pir-production.lock'
 RESPONSIBILITIES = ('journal-writer',)
 ANCILLARY_KINDS = ('routing', 'supervision')
 # What the shared CLI may do to each lifecycle driver's roles. Product drivers
-# keep their own recipe families (`schema-*`, `txid-display-*`); ancillary
+# keep their own recipe families such as `txid-display-*`; ancillary
 # routing and supervision units are inspected only, never changed here.
 OPERATIONS = {
     'binary': ('plan', 'preflight', 'deploy', 'rollback', 'status', 'capture-baseline'),
-    'transparent-history': ('status', 'schema-*'),
+    'transparent-history': ('status',),
     'txid-display': ('status', 'txid-display-*'),
 }
 ANCILLARY_OPERATIONS = ('inspect',)

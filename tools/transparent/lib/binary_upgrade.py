@@ -1,4 +1,4 @@
-"""Worker or controller binary upgrade for the current v12 history and 4k8 display fleets.
+"""Worker or controller binary upgrade for the current v13 history and 4k8 display fleets.
 
 New transactions change the workers' executable under the unified publisher:
 when the inventory's `publisher.managed_products` names the product,
@@ -39,19 +39,19 @@ SHA256 = re.compile('^[0-9a-f]{64}$')
 # The supported topologies; another unit set is unknown state, not a variant.
 PRODUCTS = {
     'transparent-history': {
-        'workers': ('transparent-v12-archive.service', 'transparent-v12-recent.service'),
+        'workers': ('transparent-v13-archive.service', 'transparent-v13-recent.service'),
         # Existing product upgrade budget, not the binary engine's generic 180 seconds.
         'worker_warm_seconds': 1800,
-        'controller': 'transparent-v12-publish-controller.service',
-        'config': '/opt/transparent-publisher/v12/controller.json',
+        'controller': 'transparent-v13-publish-controller.service',
+        'config': '/opt/transparent-publisher/v13/controller.json',
         # The product's section of the unified publisher configuration and the
         # setting naming its status listener.
         'publisher_product': 'transparent_history',
         'status_listen': 'listen',
         # Values the controller configuration must hold: a single journal
         # writer (follow_journal false).
-        'config_equals': {'follow_journal': False, 'data_dir': '/srv/transparent-activity/full-v3/journal',
-                          'publication_root': '/srv/transparent-activity/full-v12/publications'},
+        'config_equals': {'follow_journal': False, 'data_dir': '/srv/transparent-activity/full-v4/journal',
+                          'publication_root': '/srv/transparent-activity/full-v13/publications'},
         'publication_keys': ('source_sha',),
         # Ownership a restart must not change. The map, assignment digests,
         # replica group and shard count follow the controller's current
@@ -60,7 +60,7 @@ PRODUCTS = {
         'roles': ('archive-owner', 'recent-replica'),
         # The continuous exact-answer load latches on any worker hash other
         # than its pins; a worker upgrade pauses it and re-pins it.
-        'load': {'unit': 'transparent-v2-5qps-continuous.service', 'root': '/srv/transparent-activity/canonical-load/v12'},
+        'load': {'unit': 'transparent-v2-5qps-continuous.service', 'root': '/srv/transparent-activity/canonical-load/v13'},
     },
     'transparent-display': {
         'workers': ('transparent-txid-display-worker.service',),
@@ -614,7 +614,7 @@ class Upgrade:
         records the `assignment.json` it staged inside its publication directory;
         the ready identity must match that assignment's `provider` entry.
         """
-        from tools.transparent.lib import activity_schema_routing as routing
+        from tools.transparent.lib import provider_assignment
         target = next(t for t in self.workers if t.key == key)
         map_sha256 = document.get('map_sha256')
         try:
@@ -633,8 +633,8 @@ class Upgrade:
             assignment = json.loads(ex.read(target.host, active['assignment']) or 'null')
             problem_if(assignment['set']['map_sha256'] != map_sha256, '%s assignment names another map' % key, problems)
             entry = [w for w in assignment['workers'] if w['id'] == 'provider']
-            expected = {'assignment_sha256': routing.assignment_digest(assignment),
-                        'worker_assignment_sha256': routing.worker_assignment_digest(assignment, 'provider'),
+            expected = {'assignment_sha256': provider_assignment.assignment_digest(assignment),
+                        'worker_assignment_sha256': provider_assignment.worker_assignment_digest(assignment, 'provider'),
                         'role': entry[0]['role'], 'replica_group': entry[0]['replica_group'],
                         'assigned_shards': len(entry[0]['shards'])}
         except (TypeError, KeyError, IndexError, ValueError, AttributeError) as error:

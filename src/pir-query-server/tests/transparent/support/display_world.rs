@@ -1,6 +1,6 @@
 //! The in-process tiered display deployment the txid tests share: an
 //! archive-owner and a recent-replica worker behind an edge that routes
-//! `/v2/txid/archive/` to the owner, the published fixtures, and the wallet
+//! `/transparent/v1/txid/archive/` to the owner, the published fixtures, and the wallet
 //! client (`transparent-txid-client`) over a blocking HTTP transport that
 //! logs, and on request rewrites, every exchange.
 #![allow(dead_code)]
@@ -26,6 +26,7 @@ use tower::ServiceExt;
 use transparent_events::Txid;
 use transparent_shard::display::{DisplaySealParams, TXID_2K8};
 use transparent_shard::txid::{DisplayEntry, DisplayFacts, DisplayOutput, DisplayRecord, Tag};
+use transparent_shared::runtime::disk::DiskCache;
 use transparent_shared::tx_detail::synth::{self, Published, ShardSpec};
 use transparent_shared::tx_detail::DisplayRole;
 pub use transparent_txid_client::Provenance;
@@ -90,6 +91,7 @@ fn p2pkh(byte: u8) -> Vec<u8> {
 pub fn classes(seed: u64) -> Vec<DisplayRecord> {
     let out = |value, script| DisplayOutput { value, script };
     let mixed = DisplayFacts {
+        nsm_burn: 0,
         txid: Txid([0; 32]),
         coinbase: false,
         fee: 10_000,
@@ -181,13 +183,16 @@ pub async fn edge(State(edge): State<Edge>, request: Request) -> Response {
         let _ = axum::body::to_bytes(request.into_body(), usize::MAX).await;
         return (StatusCode::SERVICE_UNAVAILABLE, "injected").into_response();
     }
-    let target = if path.starts_with("/v2/txid/archive/") {
+    let operation = pir_query_server::transparent::PUBLIC_ROUTES
+        .operation(&path)
+        .unwrap_or_default();
+    let target = if operation.starts_with("/txid/archive/") {
         edge.archive
     } else {
         edge.recent
     };
     let response = target.oneshot(request).await.unwrap();
-    if path == "/v2/txid/init" && edge.faults.foreign_codec.load(Ordering::Acquire) {
+    if operation == "/txid/init" && edge.faults.foreign_codec.load(Ordering::Acquire) {
         let (parts, body) = response.into_parts();
         let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
         let mut init: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -211,7 +216,17 @@ impl Worker {
         config: ServiceConfig,
         collect: Vec<PathBuf>,
     ) -> Self {
-        let runtime = DisplayRuntime::new(config, None);
+        Self::with_cache(root, role, config, collect, None)
+    }
+
+    fn with_cache(
+        root: &Path,
+        role: DisplayRole,
+        config: ServiceConfig,
+        collect: Vec<PathBuf>,
+        cache: Option<DiskCache>,
+    ) -> Self {
+        let runtime = DisplayRuntime::new(config, cache);
         let live = DisplayLive::new(
             runtime.clone(),
             role,
@@ -273,7 +288,39 @@ impl Worker {
     }
 }
 
+/// Concurrent deployments start with the same two public tables. Build and
+/// check those snapshots once. Each worker restores them into its own cache.
+/// The last deployment removes the shared files.
+fn initial_tables(publication: &Path) -> Arc<tempfile::TempDir> {
+    use std::sync::{Mutex, Weak};
+    use transparent_shared::runtime::{SharedParams, TableRuntime};
+    use transparent_shared::tx_detail::{kind, runtime_key, set::DisplaySet};
+
+    static INITIAL: Mutex<Weak<tempfile::TempDir>> = Mutex::new(Weak::new());
+    let mut initial = INITIAL.lock().unwrap();
+    if let Some(tables) = initial.upgrade() {
+        return tables;
+    }
+    let tables = Arc::new(tempfile::tempdir().unwrap());
+    let disk = DiskCache::new(tables.path().into(), config().cache_bytes).unwrap();
+    let set = DisplaySet::open(publication, 0, DisplayRole::Combined).unwrap();
+    for revision in set.current() {
+        for (table, segment) in revision.targets() {
+            let source = revision.segment(table, segment).unwrap();
+            let rows = source.load().unwrap();
+            let shared = SharedParams::build_display(revision.geometry, kind(table)).unwrap();
+            let runtime = TableRuntime::build(&shared, &rows).unwrap();
+            runtime.self_check(&shared, &rows).unwrap();
+            let key = runtime_key(&revision.digest, table, segment);
+            disk.save(&key, &shared, source.sha256(), &runtime).unwrap();
+        }
+    }
+    *initial = Arc::downgrade(&tables);
+    tables
+}
+
 pub struct World {
+    _tables: Option<Arc<tempfile::TempDir>>,
     pub root: tempfile::TempDir,
     pub archive: Worker,
     pub recent: Worker,
@@ -290,12 +337,17 @@ pub struct World {
 
 impl World {
     pub async fn start() -> Self {
-        Self::start_with(config()).await
+        Self::start_with(true).await
+    }
+
+    pub async fn start_cold() -> Self {
+        Self::start_with(false).await
     }
 
     /// The owner collects `<root>/sealed`, where shards are written, as a
     /// worker collects the root sealed revisions are shipped to for staging.
-    pub async fn start_with(config: ServiceConfig) -> Self {
+    async fn start_with(reuse: bool) -> Self {
+        let config = config();
         let root = tempfile::tempdir().unwrap();
         let a0_records = records(10, &[]);
         let r0_records = records(20, &[last_record(20)]);
@@ -307,15 +359,44 @@ impl World {
         );
         let p0 = synth::write_candidate(root.path(), &params(1), &[a0.clone(), r0.clone()], "p0")
             .unwrap();
-        let archive = Worker::new(
+        let tables = if reuse {
+            let publication = p0.0.clone();
+            Some(
+                tokio::task::spawn_blocking(move || initial_tables(&publication))
+                    .await
+                    .unwrap(),
+            )
+        } else {
+            None
+        };
+        let cache = |name: &str| {
+            tables.as_ref().map(|tables| {
+                let disk = DiskCache::new(root.path().join(name), config.cache_bytes).unwrap();
+                for entry in std::fs::read_dir(tables.path()).unwrap() {
+                    let entry = entry.unwrap();
+                    if entry.path().extension().is_some_and(|ext| ext == "runtime") {
+                        std::fs::hard_link(entry.path(), disk.directory.join(entry.file_name()))
+                            .unwrap();
+                    }
+                }
+                disk
+            })
+        };
+        let archive = Worker::with_cache(
             root.path(),
             DisplayRole::ArchiveOwner,
             config,
             vec![root.path().join("sealed")],
+            cache("archive-cache"),
         );
-        let recent = Worker::new(root.path(), DisplayRole::RecentReplica, config, Vec::new());
-        // Both start empty and take the publication through control, as a
-        // freshly deployed worker does: one table each, the shard's bucket.
+        let recent = Worker::with_cache(
+            root.path(),
+            DisplayRole::RecentReplica,
+            config,
+            Vec::new(),
+            cache("recent-cache"),
+        );
+        // Each worker activates its single table through the control API.
         assert_eq!(archive.publish_warm(&p0.0, &p0.1).await["built"], 0);
         assert_eq!(recent.publish_warm(&p0.0, &p0.1).await["built"], 0);
         let faults = Faults::default();
@@ -330,6 +411,7 @@ impl World {
             axum::serve(listener, app).await.unwrap();
         });
         Self {
+            _tables: tables,
             root,
             archive,
             recent,

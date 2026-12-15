@@ -248,6 +248,10 @@ impl pir_pipeline::consumer::activation::Adapter for DisplayActivation {
 }
 
 impl DisplayLive {
+    pub(crate) fn validation_core(&self) -> std::sync::Arc<crate::transparent::validation::Core> {
+        self.0.runtime.admission.validation.clone()
+    }
+
     pub fn new(
         runtime: Arc<DisplayRuntime>,
         role: DisplayRole,
@@ -784,6 +788,7 @@ impl DisplayLive {
             let _collection = collection;
             let inner = &service.0;
             let candidate = inner.candidate.blocking_lock();
+            let active = inner.active.read().unwrap();
             let mut retired = inner.retired.write().unwrap();
             // A long request may hold one old snapshot without preventing
             // collection of every other unused generation behind it.
@@ -796,7 +801,7 @@ impl DisplayLive {
                     dropped.push(old);
                 }
             }
-            let active = inner.active.read().unwrap();
+
             // Held with `staged`: a finishing stage inserts there before it
             // clears this, so a stage is never in neither.
             let in_stage = inner.in_stage.lock().unwrap();

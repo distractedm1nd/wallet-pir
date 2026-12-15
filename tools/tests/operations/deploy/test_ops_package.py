@@ -1021,7 +1021,7 @@ class RelocatedBundleTests(PackageCase):
         commands = [
             [str(destination / 'tools/scripts/wallet-pir-bundle.py'), 'self-check', '--sha', A],
             [str(destination / 'tools/scripts/wallet-pir-deploy.py'), 'ops-package-install', '--help'],
-            [str(destination / 'tools/scripts/wallet-pir-deploy.py'), 'schema-status', '--help'],
+            [str(destination / 'tools/scripts/wallet-pir-deploy.py'), 'transparent-binary-status', '--help'],
             [str(destination / 'tools/scripts/wallet-pir-deploy.py'), '--inventory', str(EXAMPLE), 'fleet', '--complete'],
         ]
         for argv in commands:

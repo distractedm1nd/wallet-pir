@@ -495,7 +495,8 @@ impl ServiceState {
 
     fn validation(&self) -> &crate::transparent::validation::Scope {
         self.inner.validation.get_or_init(|| {
-            let mut scope = crate::transparent::validation::Scope::default();
+            let mut scope =
+                crate::transparent::validation::Scope::new(self.inner.admission.validation.clone());
             for shard in self.inner.serving.set().current() {
                 scope.current(shard.manifest.shard_id, &shard.digest);
             }

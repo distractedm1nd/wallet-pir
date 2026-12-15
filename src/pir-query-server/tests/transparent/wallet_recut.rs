@@ -215,7 +215,7 @@ fn wallet(tags: &[u32]) -> StaticScripts {
     StaticScripts(
         tags.iter()
             .map(|tag| ScriptEntry {
-                script: script(*tag).as_slice().to_vec(),
+                script: script(*tag).as_slice().to_vec().try_into().unwrap(),
                 origin: ScriptOrigin::Derived,
                 required_from: FIRST,
             })
@@ -1081,4 +1081,142 @@ async fn a_re_cut_published_mid_sync_ends_that_sync_and_the_next_completes() {
     compare(&report.ledger, &expected(&events, &[1, 2, 3], TARGET));
     assert_eq!(queries.get(&0), None, "shard 0 is still held");
     assert_eq!(report.map_refreshes, 0);
+}
+
+/// A re-cut can preserve a settled PQ spend. A subsequent fork must restore
+/// its receive while leaving the lookalike legacy output untouched.
+#[tokio::test(flavor = "multi_thread")]
+async fn mixed_keys_survive_recut_and_rollback_at_the_last_common_anchor() {
+    use transparent_filter::LookupKey;
+
+    const CUT: u64 = FIRST + SPAN;
+    const TIP: u64 = CUT + 2 * SPAN - 1;
+    fn forked(height: u64) -> transparent_filter::BlockHash {
+        hash_forked(CUT + 1)(height)
+    }
+    let pq = LookupKey::pq(0, 1, [0x77; 32]);
+    let legacy = LookupKey::legacy(pq.raw_bytes());
+    let scripts = || {
+        StaticScripts(
+            [pq.clone(), legacy.clone()]
+                .into_iter()
+                .map(|key| ScriptEntry {
+                    script: key.try_into().unwrap(),
+                    origin: ScriptOrigin::Derived,
+                    required_from: FIRST,
+                })
+                .collect(),
+        )
+    };
+    let mut funding = receive(FIRST + 1, 1, 42);
+    if let TransparentEvent::Receive(r) = &mut funding {
+        r.pq = true;
+    }
+    let mut events = vec![
+        (pq.clone(), funding),
+        (legacy.clone(), receive(FIRST + 2, 2, 7)),
+        (LookupKey::Legacy(script(10)), receive(TIP, 4, 2)),
+    ];
+    let first = sealed(FIRST, CUT - 1, &DECOUPLED_2K_8K);
+    let spend = (
+        pq.clone(),
+        TransparentEvent::Spend(SpendEvent {
+            metadata: None,
+            height: (CUT + 2) as u32,
+            spending_txid: txid(3),
+            transaction_index: 1,
+            input_index: 0,
+            spent_txid: txid(1),
+            spent_output_index: 0,
+            pq: true,
+        }),
+    );
+    let wallet_dir = tempfile::tempdir().unwrap();
+    let path = wallet_dir.path().join("mixed.sqlite");
+    let before_dir = tempfile::tempdir().unwrap();
+    events.push(spend);
+    let before = publish_laid_superseding(
+        before_dir.path(),
+        &events,
+        &[
+            first,
+            sealed(CUT, CUT + SPAN - 1, &DECOUPLED_2K_8K),
+            sealed(CUT + SPAN, TIP, &DECOUPLED_2K_8K),
+        ],
+        vec![],
+        hash_at,
+        "",
+    );
+    let base = serve(before_dir.path()).await;
+    let (report, _) = run(
+        &path,
+        &base,
+        PublishedFilters::load(before_dir.path(), &before),
+        &before,
+        scripts(),
+        TIP,
+        WorkLimits::UNLIMITED,
+    )
+    .await;
+    let report = report.unwrap();
+    complete(&report);
+    assert_eq!(report.ledger.confirmed_balance(), 7);
+    assert_eq!(report.ledger.spends().len(), 1);
+
+    let recut = Recut {
+        epoch: 1,
+        from_height: CUT,
+        superseded: before.shards[1..].iter().map(superseded).collect(),
+    };
+    for fork in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let hash: fn(u64) -> transparent_filter::BlockHash = if fork { forked } else { hash_at };
+        if fork {
+            events.retain(|(_, event)| !matches!(event, TransparentEvent::Spend(_)));
+        }
+        let merged = Laid {
+            revision: 1,
+            ..sealed(CUT, TIP, &DECOUPLED_2K_8K)
+        };
+        let map = publish_laid_superseding(
+            dir.path(),
+            &events,
+            &[first, merged],
+            vec![recut.clone()],
+            hash,
+            "",
+        );
+        let base = serve(dir.path()).await;
+        let (report, queries) = run_on(
+            hash,
+            &path,
+            &base,
+            PublishedFilters::load(dir.path(), &map),
+            &map,
+            scripts(),
+            TIP,
+            WorkLimits::UNLIMITED,
+        )
+        .await;
+        let report = report.unwrap();
+        complete(&report);
+        assert!(!queries.contains_key(&0));
+        if fork {
+            assert_eq!(report.rolled_back_to, Some(CUT - 1));
+            assert_eq!(report.ledger.confirmed_balance(), 49);
+            assert!(report.ledger.spends().is_empty());
+            assert_eq!(
+                report
+                    .ledger
+                    .utxos()
+                    .filter(|u| u.script == pq.to_table_key().unwrap().as_ref())
+                    .count(),
+                1
+            );
+        } else {
+            assert!(queries.is_empty());
+            assert_eq!(report.ledger.confirmed_balance(), 7);
+            assert_eq!(report.ledger.spends().len(), 1);
+        }
+    }
 }

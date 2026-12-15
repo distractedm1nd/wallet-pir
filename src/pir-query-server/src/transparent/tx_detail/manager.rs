@@ -240,6 +240,7 @@ impl DisplaySync {
                 )
                 .await?;
                 crate::transparent::objects::stage_object(
+                    Some(&self.live.validation_core()),
                     &self.config.directory,
                     &stage,
                     &fetched.file,
@@ -361,8 +362,12 @@ impl Consumer for DisplaySync {
     }
     async fn select(&mut self, current: &Current) -> Result<Input<Current>, Error> {
         self.collect().await?;
-        crate::transparent::validation::repair_failed(&mut self.source, &self.config.directory)
-            .await;
+        crate::transparent::validation::repair(
+            &self.live.validation_core(),
+            &mut self.source,
+            &self.config.directory,
+        )
+        .await;
         Ok(if self.current.as_ref() == Some(current) {
             Input::Unchanged
         } else {
