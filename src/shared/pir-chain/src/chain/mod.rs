@@ -168,6 +168,14 @@ impl Header {
     }
 }
 impl Block {
+    pub(crate) fn from_exact_bytes(mut raw: &[u8]) -> io::Result<Self> {
+        let block = Self::zcash_deserialize(&mut raw)?;
+        if !raw.is_empty() {
+            return Err(io::Error::other("trailing bytes after the block"));
+        }
+        Ok(block)
+    }
+
     /// Reads one block from the start of `input` and advances it past the block. At
     /// most [`MAX_BLOCK_BYTES`] are read.
     ///
